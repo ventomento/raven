@@ -89,6 +89,16 @@ the repository. The npm package holds the library and the protocol specs.
 - docs/auth_rfc.txt: request authentication
 
 
+## Contributing
+
+Contributions are welcome. Open an issue or a pull request for:
+
+- Bugs: reports with steps to reproduce, or fixes
+- Protocol improvements: proposed changes or clarifications to the specs
+  in docs/
+- Code improvements: refactoring, performance, tests and documentation
+
+
 ## License
 
 Copyright (C) 2026 ventomento
