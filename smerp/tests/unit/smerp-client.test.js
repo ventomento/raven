@@ -528,8 +528,6 @@ async function startNotifyClient(t, options = {}) {
     const started = await startFakeClient(t, { relayUrls: [A, B], notify: true, ntfyUrl: `${NTFY}/`, ...options });
     const bob = await identity();
 
-    await started.storage.conversationsPut({ publicKeyHex: bob.publicKeyHex, unreadCount: 0, hasInbound: true });
-
     return { ...started, bob };
 }
 
@@ -552,22 +550,39 @@ test("notify: one push per send to the pair's topic, however many relays took it
     assert.equal(posts(relays, B).length, 1);
 });
 
-test("notify: no push when off, to a peer we never heard from, or to ourselves", async (t) => {
+test("notify: no push when off or to ourselves", async (t) => {
 
     const off = await startNotifyClient(t, { notify: false });
     await off.client.send(off.bob.publicKeyHex, "hi");
 
     const { client, relays } = await startNotifyClient(t);
-    const stranger = await identity();
-    await client.storage.conversationsPut({ publicKeyHex: stranger.publicKeyHex, unreadCount: 0 });
 
-    await client.send(stranger.publicKeyHex, "cold");
-    await client.send((await identity()).publicKeyHex, "no conversation");
     await client.send(client.publicKeyHex, "note");
     await settle();
 
     assert.deepEqual(pushes(off.relays), []);
     assert.deepEqual(pushes(relays), []);
+});
+
+test("notify: a first message to a peer we never heard from pushes too", async (t) => {
+
+    const { client, relays } = await startNotifyClient(t);
+    const stranger = await identity();
+    const known = await identity();
+    await client.storage.conversationsPut({ publicKeyHex: known.publicKeyHex, unreadCount: 0 });
+
+    await client.send(stranger.publicKeyHex, "no conversation");
+    await client.send(known.publicKeyHex, "no inbound yet");
+    await pushed(relays, 2);
+    await settle();
+
+    const urls = pushes(relays).map(push => push.url).sort();
+    const expected = [
+        `${NTFY}/${await notifyTopic(stranger, client.publicKeyHex, stranger.publicKeyHex)}`,
+        `${NTFY}/${await notifyTopic(known, client.publicKeyHex, known.publicKeyHex)}`,
+    ].sort();
+
+    assert.deepEqual(urls, expected);
 });
 
 test("notify: no push when no relay accepted the envelope", async (t) => {

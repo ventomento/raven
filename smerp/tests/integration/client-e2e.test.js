@@ -340,7 +340,7 @@ async function startNtfyCapture(t) {
     };
 }
 
-test("notify: a reply pushes once to the topic the peer subscribes to; a cold first message doesn't", async (t) => {
+test("notify: a cold first message and the reply each push once to the topic the recipient subscribes to", async (t) => {
 
     const { relay } = await startRelay(t);
     const ntfy = await startNtfyCapture(t);
@@ -348,14 +348,22 @@ test("notify: a reply pushes once to the topic the peer subscribes to; a cold fi
     const alice = await startClient(t, relay, { notify: true, ntfyUrl: ntfy.ntfyUrl });
     const bob = await startClient(t, relay, { notify: true, ntfyUrl: ntfy.ntfyUrl });
 
+    const coldPushed = ntfy.next();
     await bob.send(alice.publicKeyHex, "hi alice");
+    await coldPushed;
     await alice.sync();
 
-    const pushed = ntfy.next();
+    const replyPushed = ntfy.next();
     await alice.send(bob.publicKeyHex, "hi bob");
-    await pushed;
+    await replyPushed;
 
     assert.deepEqual(ntfy.received, [{
+        method: "POST",
+        path: `/${await alice.notifyTopic(bob.publicKeyHex)}`,
+        title: "raven",
+        sequenceId: "raven",
+        body: "New message",
+    }, {
         method: "POST",
         path: `/${await bob.notifyTopic(alice.publicKeyHex)}`,
         title: "raven",

@@ -291,8 +291,6 @@ Rules for a client that pushes:
 - Push only after at least one relay accepted the envelope.
 - Count an envelope once, however many relays accepted it.
 - Never push for a note to self.
-- Push only to a peer it has received an envelope from, so a first
-  message to a stranger never pushes.
 - Push to its own configured ntfy server, never to one a peer names: a
   peer-chosen server would learn the sender's IP address.
 - Treat the push as best effort: a short timeout, no retry, and never

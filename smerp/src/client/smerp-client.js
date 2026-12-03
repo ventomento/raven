@@ -250,7 +250,7 @@ export class SmerpClient {
         }
 
         void this.sync();
-        void this.pushNotification(recipientPublicKeyHex);
+        this.pushNotification(recipientPublicKeyHex);
 
         return {
             hash,
@@ -261,9 +261,8 @@ export class SmerpClient {
 
     // Hands a sent message to the notifier, which batches the pushes. Best
     // effort: never awaited by send(), never throws. Only when notify is on,
-    // never for a note to self, and only to a peer we have received from (a
-    // cold first contact never gets a push).
-    async pushNotification(recipientPublicKeyHex) {
+    // and never for a note to self.
+    pushNotification(recipientPublicKeyHex) {
 
         try {
 
@@ -273,11 +272,7 @@ export class SmerpClient {
                 return;
             }
 
-            const [conversation] = await this.storage.conversationsGet({ publicKeyHex: recipient });
-
-            if (conversation?.hasInbound) {
-                this.notifier?.messageSent(recipient);
-            }
+            this.notifier.messageSent(recipient);
         }
         catch (error) {
             this.logger.warn("ntfy push failed", { reason: error.message });
