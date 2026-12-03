@@ -322,6 +322,7 @@ async function startNtfyCapture(t) {
                 method: req.method,
                 path: req.url,
                 title: req.headers.title,
+                tags: req.headers["x-tags"],
                 sequenceId: req.headers["x-sequence-id"],
                 body: Buffer.concat(chunks).toString("utf8"),
             });
@@ -360,15 +361,17 @@ test("notify: a cold first message and the reply each push once to the topic the
     assert.deepEqual(ntfy.received, [{
         method: "POST",
         path: `/${await alice.notifyTopic(bob.publicKeyHex)}`,
-        title: "raven",
-        sequenceId: "raven",
-        body: "New message",
+        title: "1 new message",
+        tags: "envelope",
+        sequenceId: undefined,
+        body: "smerp client · the raven system",
     }, {
         method: "POST",
         path: `/${await bob.notifyTopic(alice.publicKeyHex)}`,
-        title: "raven",
-        sequenceId: "raven",
-        body: "New message",
+        title: "1 new message",
+        tags: "envelope",
+        sequenceId: undefined,
+        body: "smerp client · the raven system",
     }]);
 });
 

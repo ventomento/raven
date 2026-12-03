@@ -410,16 +410,20 @@ export class Ingestor {
 }
 
 export class NtfyNotifier {
-  static readonly DEFAULTS: Readonly<{ windowMs: number }>;
+  static readonly DEFAULTS: Readonly<{ burst: number; refillMs: number }>;
   constructor(options: {
     identity: PrivateIdentity;
     transporter: Transporter;
     ntfyUrl?: string;
     clock?: Clock;
     logger?: LoggerContract;
-    windowMs?: number;
+    /** Pushes a peer can get at once before they are batched. Default 5. */
+    burst?: number;
+    /** How long a peer's bucket takes to get one push back. Default 60 000. */
+    refillMs?: number;
   });
-  messageSent(peerPublicKeyHex: string): void;
-  /** Not restartable. Cancels the windows and flushes what they counted. */
+  /** contentType (default TEXT_UTF8) picks the push's emoji. */
+  messageSent(peerPublicKeyHex: string, contentType?: number): void;
+  /** Not restartable. Cancels the timers and flushes what was counted. */
   stop(): void;
 }

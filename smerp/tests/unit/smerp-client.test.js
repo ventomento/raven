@@ -504,7 +504,8 @@ test("send: does not wait for a sync in progress", async (t) => {
 });
 
 const NTFY = "http://ntfy.test";
-const WINDOW = 3 * 60 * 1000;
+const BODY = "smerp client · the raven system";
+const REFILL = 60 * 1000;
 
 const pushes = (relays) => relays.requests.filter(r => r.url.startsWith(`${NTFY}/`));
 
@@ -544,8 +545,8 @@ test("notify: one push per send to the pair's topic, however many relays took it
     assert.deepEqual(more, []);
     assert.equal(push.method, "POST");
     assert.equal(push.url, `${NTFY}/${await notifyTopic(bob, client.publicKeyHex, bob.publicKeyHex)}`);
-    assert.deepEqual(push.headers, { "Title": "raven", "X-Sequence-ID": "raven" });
-    assert.equal(push.body, "New message");
+    assert.deepEqual(push.headers, { "Title": "1 new message", "X-Tags": "envelope" });
+    assert.equal(push.body, BODY);
     assert.equal(posts(relays, A).length, 1);
     assert.equal(posts(relays, B).length, 1);
 });
@@ -612,45 +613,64 @@ test("notify: a refused, failing or hanging push never affects send", async (t) 
         const sent = await client.send(bob.publicKeyHex, "hi");
         assert.deepEqual(sent.delivered.sort(), [A, B]);
         await pushed(relays, i);
-        clock.advance(WINDOW);
+        clock.advance(REFILL);
     }
 
     gate.resolve(null);
 });
 
-test("notify: sends during a window are counted and pushed when it ends", async (t) => {
+test("notify: the content type picks the push's emoji", async (t) => {
+
+    const { client, relays, bob } = await startNotifyClient(t);
+
+    await client.send(bob.publicKeyHex, "text");
+    await pushed(relays, 1);
+    await client.send(bob.publicKeyHex, new Uint8Array([1, 2, 3]), { contentType: ContentTypes.FILE });
+    await pushed(relays, 2);
+    await client.send(bob.publicKeyHex, new Uint8Array([1, 2, 3]));
+    await pushed(relays, 3);
+
+    assert.deepEqual(pushes(relays).map(r => r.headers["X-Tags"]), ["envelope", "paperclip", "paperclip"]);
+});
+
+test("notify: once the peer's bucket is empty, sends are counted and pushed with the next token", async (t) => {
 
     const { client, clock, relays, bob } = await startNotifyClient(t);
 
-    await Promise.all([client.send(bob.publicKeyHex, "1"), client.send(bob.publicKeyHex, "2")]);
-    await pushed(relays, 1);
-    await client.send(bob.publicKeyHex, "3");
+    for (let i = 1; i <= 5; i++) {
+        await client.send(bob.publicKeyHex, `${i}`);
+    }
+    await pushed(relays, 5);
+
+    await client.send(bob.publicKeyHex, "6");
+    await client.send(bob.publicKeyHex, new Uint8Array([7]), { contentType: ContentTypes.IMAGE });
     await settle();
-    assert.equal(pushes(relays).length, 1, "the window is open");
+    assert.equal(pushes(relays).length, 5, "the bucket is empty");
 
-    clock.advance(WINDOW);
-    await pushed(relays, 2);
+    clock.advance(REFILL);
+    await pushed(relays, 6);
 
-    assert.deepEqual(pushes(relays).map(r => r.body), ["New message", "3 new messages"]);
+    assert.deepEqual(pushes(relays).at(-1).headers, { "Title": "2 new messages", "X-Tags": "frame_with_picture" });
 });
 
 test("notify: stop flushes what was counted, and a restarted client pushes again", async (t) => {
 
     const { client, relays, bob } = await startNotifyClient(t);
 
-    await client.send(bob.publicKeyHex, "1");
-    await pushed(relays, 1);
-    await client.send(bob.publicKeyHex, "2");
+    for (let i = 1; i <= 6; i++) {
+        await client.send(bob.publicKeyHex, `${i}`);
+    }
+    await pushed(relays, 5);
     await settle();
 
     await client.stop();
-    await pushed(relays, 2);
-    assert.equal(pushes(relays)[1].body, "2 new messages");
+    await pushed(relays, 6);
+    assert.equal(pushes(relays)[5].headers["Title"], "1 new message");
 
     await client.start();
-    await client.send(bob.publicKeyHex, "3");
-    await pushed(relays, 3);
-    assert.equal(pushes(relays)[2].body, "New message");
+    await client.send(bob.publicKeyHex, "7");
+    await pushed(relays, 7);
+    assert.equal(pushes(relays)[6].headers["Title"], "1 new message");
 });
 
 test("notify: options are checked, ntfyUrl loses trailing slashes", async () => {

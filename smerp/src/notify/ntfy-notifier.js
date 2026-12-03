@@ -2,19 +2,36 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { PrivateIdentity, notifyTopic, insist } from "../../../smep/src/internal.js";
+import { PrivateIdentity, ContentTypes, notifyTopic, insist } from "../../../smep/src/internal.js";
 import { Logger } from "../log/logger.js";
 import { RealClock } from "../lib/clock.js";
+import { TokenBucket } from "../lib/token-bucket.js";
 import { SmerpHeaders, Status, parseRetryAfter } from "../protocol/index.js";
 
-// The phone notification a sender pushes to ntfy (smerp_rfc section 7).
-// It says only how many messages arrived.
+// The phone notification a sender pushes to ntfy (smerp_rfc section 7). It
+// says how many messages arrived and, by its emoji, of what kind: never who
+// sent them or what they say.
 const NTFY_PUSH = Object.freeze({
-    headers: Object.freeze({ "Title": "raven", "X-Sequence-ID": "raven" }),
+    body: "smerp client · the raven system",
     timeout: 5000,
     maxBytes: 64 * 1024,
     defaultPauseMs: 60 * 1000,
 });
+
+// ntfy shows a tag that names an emoji as that emoji, in front of the title.
+const TAGS = Object.freeze({
+    [ContentTypes.TEXT_UTF8]: "envelope",
+    [ContentTypes.IMAGE]: "frame_with_picture",
+    [ContentTypes.VIDEO]: "clapper",
+    [ContentTypes.AUDIO]: "musical_note",
+    [ContentTypes.FILE]: "paperclip",
+});
+
+const FALLBACK_TAG = "paperclip";
+
+export function ntfyTag(contentType) {
+    return TAGS[contentType] ?? FALLBACK_TAG;
+}
 
 export function parseNtfyUrl(ntfyUrl) {
 
@@ -29,22 +46,20 @@ export function parseNtfyUrl(ntfyUrl) {
     return ntfyUrl.trim().replace(/\/+$/, "");
 }
 
-// Batches pushes per peer. The first message of a burst pushes at once and
-// opens a window; later ones are only counted. When a window ends with messages
-// counted, one push carries the burst's total and opens the next window; when
-// it ends with none, the burst is over and the peer's entry is dropped. So a
-// peer gets at most one push per window, and state exists only for active peers.
-//
-// The total is cumulative for the burst because X-Sequence-ID makes each push
-// replace the previous one on the phone.
+// Rate limits pushes per peer with a token bucket. While the peer's bucket has
+// tokens, every message pushes at once, on its own. When it runs dry, messages
+// are counted, and the next token pushes them as one notification carrying
+// the count and the emoji of the latest. Every push is its own notification on
+// the phone (no X-Sequence-ID), so a count covers only the messages since the
+// previous push. A peer that stays quiet until its bucket is full again is
+// dropped, so state exists only for active peers.
 //
 // Everything is in memory and best effort: a timeout, no retry, nothing thrown.
-// A failed push is not sent again, but its messages stay in the total of the
-// burst's next push. On 429 they stay counted and go out when the pause is over.
-// The topic is a secret: it is never logged.
+// A failed push is lost. On 429 its messages are counted again and go out when
+// the pause is over. The topic is a secret: it is never logged.
 export class NtfyNotifier {
 
-    static DEFAULTS = Object.freeze({ windowMs: 3 * 60 * 1000 });
+    static DEFAULTS = Object.freeze({ burst: 5, refillMs: 60 * 1000 });
 
     constructor({
         identity,
@@ -52,63 +67,68 @@ export class NtfyNotifier {
         ntfyUrl = "https://ntfy.sh",
         clock = RealClock,
         logger = new Logger(),
-        windowMs = NtfyNotifier.DEFAULTS.windowMs,
+        burst = NtfyNotifier.DEFAULTS.burst,
+        refillMs = NtfyNotifier.DEFAULTS.refillMs,
     }) {
 
         insist(identity, PrivateIdentity);
         insist(transporter);
-        insist(windowMs, "number");
+
+        if (!Number.isInteger(burst) || burst < 1) {
+            throw new Error("burst must be an integer >= 1");
+        }
+
+        if (!(typeof refillMs === "number" && refillMs > 0 && Number.isFinite(refillMs))) {
+            throw new Error("refillMs must be a number > 0");
+        }
 
         this.identity = identity;
         this.transporter = transporter;
         this.ntfyUrl = parseNtfyUrl(ntfyUrl);
         this.clock = clock;
         this.logger = logger;
-        this.windowMs = windowMs;
+        this.burst = burst;
+        this.refillMs = refillMs;
 
         this.peers = new Map();
         this.pausedUntil = 0;
         this.stopped = false;
     }
 
-    // No await here, so two quick sends can't both open a burst.
-    messageSent(peerPublicKeyHex) {
+    // No await here, so two quick sends can't both take the last token.
+    messageSent(peerPublicKeyHex, contentType = ContentTypes.TEXT_UTF8) {
 
         if (this.stopped) {
             return;
         }
 
         const peer = peerPublicKeyHex.toLowerCase();
-        const entry = this.peers.get(peer);
+        const entry = this.entryFor(peer);
 
-        if (entry) {
-            entry.total++;
-            entry.pending++;
+        entry.cancelIdle?.();
+        entry.cancelIdle = null;
+
+        if (entry.pending === 0 && !this.isPaused() && entry.bucket.tryTake()) {
+            this.pushNow(peer, entry, 1, contentType);
             return;
         }
 
-        const opened = { total: 1, pending: 1, cancelWindow: null };
-
-        this.peers.set(peer, opened);
-        this.startWindow(peer, opened, this.windowMs);
-
-        if (!this.isPaused()) {
-            this.pushPending(peer, opened);
-        }
+        this.count(peer, entry, 1, contentType);
     }
 
-    // Cancels the windows and flushes what they counted, without waiting for
-    // the pushes. Not restartable; build a new one.
+    // Cancels the timers and flushes what was counted, without waiting for
+    // the pushes or for tokens. Not restartable; build a new one.
     stop() {
 
         this.stopped = true;
 
         for (const [peer, entry] of this.peers) {
 
-            entry.cancelWindow();
+            entry.cancelFlush?.();
+            entry.cancelIdle?.();
 
             if (entry.pending > 0 && !this.isPaused()) {
-                this.pushPending(peer, entry);
+                void this.push(peer, entry.pending, entry.lastContentType);
             }
         }
 
@@ -119,42 +139,108 @@ export class NtfyNotifier {
         return this.clock.now() < this.pausedUntil;
     }
 
-    startWindow(peer, entry, ms) {
-        entry.cancelWindow = this.clock.timer(ms, () => this.endWindow(peer, entry));
+    entryFor(peer) {
+
+        let entry = this.peers.get(peer);
+
+        if (!entry) {
+
+            entry = {
+                bucket: new TokenBucket({
+                    ratePerSecond: 1000 / this.refillMs,
+                    burst: this.burst,
+                    clock: this.clock,
+                }),
+                pending: 0,
+                lastContentType: null,
+                cancelFlush: null,
+                cancelIdle: null,
+            };
+
+            this.peers.set(peer, entry);
+        }
+
+        return entry;
     }
 
-    endWindow(peer, entry) {
+    count(peer, entry, messages, contentType) {
+
+        entry.pending += messages;
+        entry.lastContentType = contentType;
+
+        this.scheduleFlush(peer, entry);
+    }
+
+    scheduleFlush(peer, entry) {
+
+        if (entry.cancelFlush) {
+            return;
+        }
+
+        const at = Math.max(entry.bucket.nextTokenAt(), this.pausedUntil);
+
+        entry.cancelFlush = this.clock.timer(Math.max(0, at - this.clock.now()), () => {
+            entry.cancelFlush = null;
+            this.flush(peer, entry);
+        });
+    }
+
+    flush(peer, entry) {
 
         if (entry.pending === 0) {
-            this.peers.delete(peer);
             return;
         }
 
-        if (this.isPaused()) {
-            this.startWindow(peer, entry, this.pausedUntil - this.clock.now());
+        if (this.isPaused() || !entry.bucket.tryTake()) {
+            this.scheduleFlush(peer, entry);
             return;
         }
 
-        this.pushPending(peer, entry);
-        this.startWindow(peer, entry, this.windowMs);
-    }
-
-    pushPending(peer, entry) {
-
-        const count = entry.pending;
+        const messages = entry.pending;
+        const contentType = entry.lastContentType;
 
         entry.pending = 0;
+        entry.lastContentType = null;
 
-        void this.push(peer, entry.total).then(throttled => {
+        this.pushNow(peer, entry, messages, contentType);
+    }
+
+    // Pushes, then puts the messages back on 429, or forgets the peer once it
+    // has been quiet long enough for its bucket to be full again.
+    pushNow(peer, entry, messages, contentType) {
+
+        void this.push(peer, messages, contentType).then(throttled => {
+
+            if (this.stopped) {
+                return;
+            }
 
             if (throttled) {
-                entry.pending += count;
+                const current = this.entryFor(peer);
+                const newer = current.pending > 0 ? current.lastContentType : contentType;
+                this.count(peer, current, messages, newer);
+            }
+        });
+
+        this.scheduleIdle(peer, entry);
+    }
+
+    scheduleIdle(peer, entry) {
+
+        entry.cancelIdle?.();
+
+        entry.cancelIdle = this.clock.timer(this.burst * this.refillMs, () => {
+
+            entry.cancelIdle = null;
+
+            if (entry.pending === 0 && !entry.cancelFlush && this.peers.get(peer) === entry) {
+                this.peers.delete(peer);
             }
         });
     }
 
     // Resolves to whether the server asked us to wait. Never rejects.
-    async push(peer, total) {
+    async push(peer, messages, contentType) {
 
         try {
 
@@ -165,8 +251,11 @@ export class NtfyNotifier {
                 url: `${this.ntfyUrl}/${topic}`,
                 options: {
                     method: "POST",
-                    headers: { ...NTFY_PUSH.headers },
-                    body: total === 1 ? "New message" : `${total} new messages`,
+                    headers: {
+                        "Title": messages === 1 ? "1 new message" : `${messages} new messages`,
+                        "X-Tags": ntfyTag(contentType),
+                    },
+                    body: NTFY_PUSH.body,
                 },
                 timeout: NTFY_PUSH.timeout,
                 maxBytes: NTFY_PUSH.maxBytes,
@@ -184,7 +273,7 @@ export class NtfyNotifier {
                 this.logger.warn("ntfy push refused", { status: response.status });
             }
             else {
-                this.logger.debug("ntfy push sent", { total });
+                this.logger.debug("ntfy push sent", { messages });
             }
         }
         catch (error) {

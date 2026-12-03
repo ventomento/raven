@@ -271,19 +271,28 @@ Test vector (private keys are the 32-byte scalars, before clamping):
 Push:
 
     POST <ntfy server>/<topic>
-    Title: raven
-    X-Sequence-ID: raven
+    Title: <N> new message(s)
+    X-Tags: <tag>
 
-    New message
+    smerp client · the raven system
 
-or, when several messages are reported, with the body
+The title is "1 new message" or "<N> new messages", N being the number
+of envelopes this push reports. The body is that fixed line, naming
+the system the notification came from. The tag names the emoji ntfy
+shows for the content type of the envelope (smep_rfc section 5), or of
+the latest one when the push reports several:
 
-    <N> new messages
+    TEXT_UTF8   envelope
+    IMAGE       frame_with_picture
+    VIDEO       clapper
+    AUDIO       musical_note
+    FILE        paperclip
+    other       paperclip
 
-The body says only how many messages arrived: no sender, hash or
-content. X-Sequence-ID lets ntfy clients replace the previous
-notification of the topic instead of stacking a new one, so N counts
-every message of the burst so far, not only those since the last push.
+A push carries no sender, name, hash, size, content or link. It carries
+no X-Sequence-ID either, so every push is a notification of its own on
+the phone and N counts only the envelopes since the previous push to
+that topic.
 
 Rules for a client that pushes:
 
@@ -297,17 +306,18 @@ Rules for a client that pushes:
   fail or delay the send because of it. On 429, wait for Retry-After
   (seconds) before pushing again.
 - Never log the topic.
-- SHOULD batch pushes per peer, so an active conversation does not
-  notify on every message. The reference client pushes the first
-  message of a burst at once and opens a 3 minute window. Messages sent
-  during a window are counted, and when it ends one push reports the
-  burst's total and opens the next window. A window that ends with
-  nothing counted ends the burst. State is in memory only: closing the
-  client may lose a count that was not pushed yet.
+- SHOULD rate limit pushes per peer, so an active conversation does
+  not notify on every message. The reference client gives each peer a
+  token bucket holding 5 pushes that gets one back per minute. While
+  the bucket has a token, an envelope is pushed at once, on its own.
+  When it is empty, envelopes are counted, and the next token pushes
+  them as one notification with their count and the tag of the latest.
+  State is in memory only: closing the client pushes what was counted
+  but not yet pushed, and a count can be lost if the client dies.
 
 Both peers must use the same ntfy server for a push to reach the
 subscriber; the default is https://ntfy.sh. A topic reveals only when
-one peer sends to the other and how many messages were sent, but the
+one peer sends to the other, how many messages and of what kind, but the
 ntfy server sees the sender's IP address publishing to it and the
 subscriber's phone receiving it.
 

@@ -250,7 +250,7 @@ export class SmerpClient {
         }
 
         void this.sync();
-        this.pushNotification(recipientPublicKeyHex);
+        this.pushNotification(recipientPublicKeyHex, contentType);
 
         return {
             hash,
@@ -261,8 +261,8 @@ export class SmerpClient {
 
     // Hands a sent message to the notifier, which batches the pushes. Best
     // effort: never awaited by send(), never throws. Only when notify is on,
-    // and never for a note to self.
-    pushNotification(recipientPublicKeyHex) {
+    // and never for a note to self. The content type picks the push's emoji.
+    pushNotification(recipientPublicKeyHex, contentType) {
 
         try {
 
@@ -272,7 +272,7 @@ export class SmerpClient {
                 return;
             }
 
-            this.notifier.messageSent(recipient);
+            this.notifier.messageSent(recipient, contentType);
         }
         catch (error) {
             this.logger.warn("ntfy push failed", { reason: error.message });
