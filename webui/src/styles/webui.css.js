@@ -288,6 +288,14 @@ export const WEBUI_CSS = String.raw`
   color: inherit;
 }
 
+/* Form fields stay at 16px: iOS Safari zooms the page into any field under
+   16px when it is focused, and does not zoom back out. */
+.webui input,
+.webui select,
+.webui textarea {
+  font-size: 16px;
+}
+
 .webui button {
   padding: 7px 14px;
   border: 1px solid var(--border);
@@ -338,6 +346,20 @@ export const WEBUI_CSS = String.raw`
 
 .webui button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 24%, var(--surface));
+}
+
+.webui button.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+}
+
+.webui button.icon svg {
+  display: block;
 }
 
 .webui button.wide {
@@ -663,6 +685,8 @@ export const WEBUI_CSS = String.raw`
 
 .webui .thread-title {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .webui .thread-name {
@@ -823,7 +847,6 @@ export const WEBUI_CSS = String.raw`
   flex: 1;
   min-width: 0;
   padding: 6px 10px;
-  font-size: 0.85rem;
 }
 
 .webui .notify-code {

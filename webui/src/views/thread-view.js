@@ -9,6 +9,7 @@ import { ComposeForm } from "../components/compose-form.js";
 import { envelopeContent } from "../components/envelope-content.js";
 import { avatar } from "../components/avatar.js";
 import { openNotifyDialog } from "../components/notify-dialog.js";
+import { iconButton } from "../components/icon.js";
 
 const PAGE_SIZE = 50;
 
@@ -116,7 +117,7 @@ export class ThreadView {
 
   #renderHead() {
 
-    const back = h("button", { class: "ghost", type: "button", onclick: () => this.shell.closeThread() }, "← Back");
+    const back = iconButton("back", "Back", () => this.shell.closeThread());
 
     if (this.editing) {
       replaceChildren(this.head, back, this.#renameForm());
@@ -138,18 +139,11 @@ export class ThreadView {
           h("span", { class: "mono" }, hex)
         );
 
-    const rename = this.conversation && h("button", {
-      class: "ghost",
-      type: "button",
-      onclick: () => this.#startRename(),
-    }, "Rename");
+    const rename = this.conversation &&
+      iconButton("edit", "Rename", () => this.#startRename());
 
-    const notify = this.publicKeyHex !== this.client.publicKeyHex && h("button", {
-      class: "ghost",
-      type: "button",
-      title: "Phone notifications",
-      onclick: () => void this.#openNotify(),
-    }, "Notify");
+    const notify = this.publicKeyHex !== this.client.publicKeyHex &&
+      iconButton("bell", "Phone notifications", () => void this.#openNotify());
 
     replaceChildren(this.head, back, avatar(this.publicKeyHex, label), title, rename, notify);
   }
