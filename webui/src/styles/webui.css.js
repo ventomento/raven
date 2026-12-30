@@ -7,14 +7,14 @@
 // backtick or ${ in it.
 //
 // One theme, on purpose: a cool slate between light and dark (surfaces sit
-// around L* 24-37), so switching to it from either a light or a dark page is
+// around L* 18-37), so switching to it from either a light or a dark page is
 // not jarring. Text pairs meet WCAG AA (4.5:1) on every surface they sit on.
 export const WEBUI_CSS = String.raw`
 .webui {
-  --bg: #3b4352;
+  --bg: #2f3644;
   --surface: #454e5e;
   --raised: #4d5667;
-  --inset: #333a47;
+  --inset: #272d39;
   --border: #565f70;
   --border-soft: #4c5464;
   --text: #eef2f7;
@@ -49,7 +49,7 @@ export const WEBUI_CSS = String.raw`
 :root:has(.webui) {
   scrollbar-gutter: stable;
   color-scheme: dark;
-  background: #3b4352; /* --bg, which is defined on .webui only */
+  background: #2f3644; /* --bg, which is defined on .webui only */
 }
 
 .webui *,
@@ -155,8 +155,13 @@ export const WEBUI_CSS = String.raw`
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--ok);
+  background: var(--muted);
 }
+
+/* The dot shows the relays' health (relaysHealth), or a sync in progress. */
+.webui .header-row > button[data-health="ok"]::before { background: var(--ok); }
+.webui .header-row > button[data-health="warn"]::before { background: var(--warn); }
+.webui .header-row > button[data-health="down"]::before { background: var(--danger); }
 
 .webui .header-row > button.syncing {
   color: var(--accent-text);
@@ -212,7 +217,7 @@ export const WEBUI_CSS = String.raw`
   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--danger) 14%, var(--surface));
-  color: var(--danger);
+  color: var(--text);
   font-size: 0.85rem;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -342,10 +347,12 @@ export const WEBUI_CSS = String.raw`
 
 .webui button.danger:not(.ghost) {
   background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+  color: var(--text);
 }
 
 .webui button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 24%, var(--surface));
+  color: var(--text);
 }
 
 .webui button.icon {
@@ -505,6 +512,15 @@ export const WEBUI_CSS = String.raw`
 .webui .card + .card,
 .webui .list + .card {
   margin-top: var(--gap);
+}
+
+/* In a list the gap alone spaces the cards, as far apart as cards outside. */
+.webui .list:has(> .card) {
+  gap: var(--gap);
+}
+
+.webui .list > .card + .card {
+  margin-top: 0;
 }
 
 .webui .card p {

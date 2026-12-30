@@ -39,6 +39,12 @@ export class Header {
     this.syncButton.textContent = syncing ? "Syncing…" : "Sync";
   }
 
+  // The button's dot takes its color from state; the title says it in words.
+  setHealth({ state, label }) {
+    this.syncButton.dataset.health = state;
+    this.syncButton.title = label;
+  }
+
   setError(message) {
     this.errorLine.textContent = message ?? "";
     this.errorLine.hidden = !message;

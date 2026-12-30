@@ -7,6 +7,7 @@ import { h, replaceChildren, perFrame } from "./dom.js";
 import { Header } from "./components/header.js";
 import { TabBar } from "./components/tab-bar.js";
 import { ThrottleBanner } from "./components/throttle-banner.js";
+import { relaysHealth } from "./relay-health.js";
 import { ConversationsView } from "./views/conversations-view.js";
 import { ThreadView } from "./views/thread-view.js";
 import { SendView } from "./views/send-view.js";
@@ -48,6 +49,9 @@ export class AppShell {
     this.main = h("main", { class: "view" });
 
     this.updateUnread = perFrame(() => void this.#updateUnread());
+    this.updateHealth = perFrame(() => void this.#updateHealth());
+    this.healthTimer = null;
+    this.destroyed = false;
 
     this.unsubscribes = Object.values(EventTypes).map(type =>
       client.on(type, (event) => this.#onEvent(event))
@@ -67,6 +71,7 @@ export class AppShell {
     }
 
     this.updateUnread();
+    this.updateHealth();
   }
 
   selectTab(id, options = {}) {
@@ -85,6 +90,9 @@ export class AppShell {
   }
 
   destroy() {
+
+    this.destroyed = true;
+    clearTimeout(this.healthTimer);
 
     for (const unsubscribe of this.unsubscribes) {
       unsubscribe();
@@ -123,10 +131,35 @@ export class AppShell {
         break;
       case EventTypes.RELAY:
         this.throttleBanner.refresh();
+        this.updateHealth();
         break;
     }
 
     this.view?.onEvent(event);
+  }
+
+  async #updateHealth() {
+
+    if (this.destroyed || this.client.status !== "running") {
+      return;
+    }
+
+    const relays = await this.client.relaysGet();
+
+    if (this.destroyed) {
+      return;
+    }
+
+    const now = Date.now();
+    const health = relaysHealth(relays, now);
+
+    this.header.setHealth(health);
+
+    clearTimeout(this.healthTimer);
+
+    if (health.nextChangeAt !== null) {
+      this.healthTimer = setTimeout(this.updateHealth, health.nextChangeAt - now + 100);
+    }
   }
 
   async #updateUnread() {

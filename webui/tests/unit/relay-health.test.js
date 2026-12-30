@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { relayHealth, throttleNotices, THROTTLE_BANNER_MS, THROTTLE_GRACE_MS } from "../../src/relay-health.js";
+import { relayHealth, relaysHealth, throttleNotices, THROTTLE_BANNER_MS, THROTTLE_GRACE_MS } from "../../src/relay-health.js";
 
 const NOW = 10_000_000;
 const MINUTE = 60 * 1000;
@@ -67,6 +67,26 @@ test("relayHealth: retryAt is the later of throttle and backoff", () => {
   const relay = throttled(5, 0, { failureCount: 3, lastFailureAt: NOW });
 
   assert.equal(relayHealth(relay, NOW).retryAt, NOW + 2 * MINUTE);
+});
+
+test("relaysHealth: ok, warn when some are in trouble, down when all are", () => {
+
+  const ok = { failureCount: 0, lastSuccessAt: NOW - MINUTE };
+  const failing = { failureCount: 1, lastFailureAt: NOW, lastSuccessAt: NOW - MINUTE };
+
+  assert.deepEqual(relaysHealth([ok, ok], NOW), { state: "ok", label: "2 of 2 relays healthy", nextChangeAt: null });
+  assert.deepEqual(relaysHealth([ok, failing], NOW), { state: "warn", label: "1 of 2 relays healthy", nextChangeAt: null });
+  assert.deepEqual(relaysHealth([failing, throttled(60)], NOW), { state: "down", label: "0 of 2 relays healthy", nextChangeAt: NOW + MINUTE });
+});
+
+test("relaysHealth: disabled relays don't count, idle before the first sync", () => {
+
+  const off = { disabled: true, failureCount: 3, lastFailureAt: NOW };
+
+  assert.equal(relaysHealth([{ lastSuccessAt: NOW }, off], NOW).state, "ok");
+  assert.equal(relaysHealth([off], NOW).label, "No relays enabled");
+  assert.equal(relaysHealth([], NOW).state, "idle");
+  assert.equal(relaysHealth([{}], NOW).label, "Not synced yet");
 });
 
 test("throttleNotices: nothing below 15 minutes, from one wait or a run", () => {

@@ -58,6 +58,34 @@ export function relayHealth(relay, now = Date.now()) {
   return { state: "new", label: "Not synced yet", retryAt };
 }
 
+// The enabled relays' health taken together, for the header. state is "ok",
+// "warn" (some failing or throttled), "down" (all of them) or "idle" (none
+// enabled, or none synced yet). nextChangeAt is when a throttle ends, which no
+// event announces.
+export function relaysHealth(relays, now = Date.now()) {
+
+  const enabled = relays.filter(relay => !relay.disabled);
+  const states = enabled.map(relay => relayHealth(relay, now).state);
+  const healthy = states.filter(state => state === "ok").length;
+  const troubled = states.filter(state => state === "failing" || state === "throttled").length;
+  const ends = enabled.filter(relay => isThrottled(relay, now)).map(relay => relay.throttledUntil);
+  const nextChangeAt = ends.length > 0 ? Math.min(...ends) : null;
+
+  if (enabled.length === 0) {
+    return { state: "idle", label: "No relays enabled", nextChangeAt };
+  }
+
+  const label = `${healthy} of ${enabled.length} relays healthy`;
+
+  if (troubled > 0) {
+    return { state: troubled === enabled.length ? "down" : "warn", label, nextChangeAt };
+  }
+
+  return healthy > 0
+    ? { state: "ok", label, nextChangeAt }
+    : { state: "idle", label: "Not synced yet", nextChangeAt };
+}
+
 // What the throttle banner shows: enabled relays that have refused service for
 // long. Derived from stored fields only, so it survives a reload. dismissed
 // holds item keys; a key names one run of 429s, so a dismissal holds while the
