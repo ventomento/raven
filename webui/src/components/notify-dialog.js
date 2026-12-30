@@ -44,8 +44,8 @@ export function openNotifyDialog({ container, topic, ntfyUrl, label, displayName
     ),
     h("p", { class: "muted small" }, "Works only if their client sends notifications."),
     h("p", { class: "muted small" },
-      "You\u2019ll get at most one notification every 3 minutes from this conversation, " +
-      "saying how many new messages arrived."
+      "You\u2019ll get one notification per message. When many arrive in a short time, " +
+      "they\u2019re grouped into at most one notification a minute, saying how many are new."
     ),
     h("form", { method: "dialog", class: "notify-actions" },
       h("button", { class: "primary", type: "submit", autofocus: true }, "Close")
