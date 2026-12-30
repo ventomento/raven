@@ -163,24 +163,6 @@ test("after a quiet spell the bucket is full again", async (t) => {
     assert.deepEqual(titles(), Array(2 * BURST).fill("1 new message"));
 });
 
-test("a peer quiet until its bucket is full again is dropped, with no timer left", async (t) => {
-
-    const { notifier, clock, relays, peer } = await startNotifier(t);
-
-    await drain(notifier, relays, peer);
-    notifier.messageSent(peer);
-    clock.advance(REFILL);
-    await pushed(relays, BURST + 1);
-    assert.equal(notifier.peers.size, 1);
-
-    clock.advance(BURST * REFILL - 1);
-    assert.equal(notifier.peers.size, 1);
-
-    clock.advance(1);
-    assert.equal(notifier.peers.size, 0);
-    assert.equal(clock.alarms.length, 0);
-});
-
 test("peers have their own buckets, and a peer's case doesn't split its bucket", async (t) => {
 
     const { notifier, relays, peer } = await startNotifier(t);

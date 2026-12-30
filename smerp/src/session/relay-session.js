@@ -17,6 +17,26 @@ import {
 import { RelayThrottledError } from "../client/errors.js";
 import { RequestBuilder } from "./request-builder.js";
 
+// Everything a session keeps in its relay's record, with the initial values.
+const INITIAL_STATE = Object.freeze({
+    cursor: 0,
+    epoch: null,
+    relayPkh: null,
+    failureCount: 0,
+    lastSuccessAt: null,
+    lastFailureAt: null,
+    lastFailureReason: null,
+    throttledUntil: 0,
+    throttledSince: null,
+});
+
+export function relayState(source) {
+
+    return Object.fromEntries(
+        Object.entries(INITIAL_STATE).map(([field, initial]) => [field, source[field] ?? initial])
+    );
+}
+
 export class RelaySession {
 
     static DEFAULTS = Object.freeze({
@@ -68,30 +88,20 @@ export class RelaySession {
             clock,
         });
 
-        this.cursor = relay.cursor ?? 0;
-        this.epoch = relay.epoch ?? null;
-        this.relayPkh = relay.relayPkh ?? null;
-        this.failureCount = relay.failureCount ?? 0;
-        this.lastSuccessAt = relay.lastSuccessAt ?? null;
-        this.lastFailureAt = relay.lastFailureAt ?? null;
-        this.lastFailureReason = relay.lastFailureReason ?? null;
-        this.throttledUntil = relay.throttledUntil ?? 0;
-        this.throttledSince = relay.throttledSince ?? null;
+        this.cancellation = new AbortController();
+
+        Object.assign(this, relayState(relay));
     }
 
     state() {
+        return relayState(this);
+    }
 
-        return {
-            cursor: this.cursor,
-            epoch: this.epoch,
-            relayPkh: this.relayPkh,
-            failureCount: this.failureCount,
-            lastSuccessAt: this.lastSuccessAt,
-            lastFailureAt: this.lastFailureAt,
-            lastFailureReason: this.lastFailureReason,
-            throttledUntil: this.throttledUntil,
-            throttledSince: this.throttledSince,
-        };
+    // Ends the request of a running step, if there is one, so nobody has to
+    // wait for a relay that hangs. Frames already received are still consumed,
+    // and posts go on. The session can't sync afterwards.
+    cancel() {
+        this.cancellation.abort();
     }
 
     // The next token, and a throttle only when it is about to end: a session
@@ -134,13 +144,20 @@ export class RelaySession {
 
         const requested = this.cursor;
         const request = await this.requestBuilder.buildGet(requested, this.relayPkh);
+        const { signal } = this.cancellation;
 
         let response;
 
         try {
-            response = await this.transporter.transport(request);
+            response = await this.transporter.transport({ ...request, signal });
         }
         catch (error) {
+
+            if (signal.aborted) {
+                this.logger.debug("request cancelled");
+                return false;
+            }
+
             this.recordFailure(error.message);
             return false;
         }
@@ -232,7 +249,7 @@ export class RelaySession {
         }
 
         if (relayKeyChanged || throttled || throttleCleared) {
-            await this.save(this.state());
+            await this.savePostState();
         }
 
         switch (response.status) {
@@ -251,6 +268,18 @@ export class RelaySession {
                     (relayKeyChanged ? " (relay key learned, send again)" : "")
                 );
             }
+        }
+    }
+
+    // The relay has answered by now: failing to store what it taught us must
+    // not turn an accepted envelope into a failed one.
+    async savePostState() {
+
+        try {
+            await this.save(this.state());
+        }
+        catch (error) {
+            this.logger.warn("relay state not saved", { reason: error.message });
         }
     }
 

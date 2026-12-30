@@ -12,7 +12,7 @@ import {
 } from "../../../index.js";
 import { readEnvelope, bytesToHex, envelopeHash, notifyTopic } from "../../../smep/src/internal.js";
 import { StorageMemory } from "../../src/storage/storage-memory.js";
-import { VirtualClock, FakeRelays, tick } from "../helpers/fakes.js";
+import { VirtualClock, FakeRelays, tick, hang } from "../helpers/fakes.js";
 import { Scheduler } from "../../src/sync/scheduler.js";
 import { encodeBatch } from "../../src/protocol/index.js";
 import { identity, envelopeFor, garbageFrame, deferred, RecordingLogger } from "../helpers/relay-fixtures.js";
@@ -434,6 +434,84 @@ test("send: a partial delivery lists what failed", async (t) => {
     assert.equal(result.failed.length, 1);
     assert.equal(result.failed[0].relayUrl, B);
     assert.match(result.failed[0].error.message, /400/);
+});
+
+test("send: resolves on the first relay that accepts; a later failure is an ERROR", async (t) => {
+
+    const { client, relays, of } = await startFakeClient(t, { relayUrls: [A, B] });
+    const gate = deferred();
+
+    relays.hook = async (request) => {
+        if (request.method === "POST" && request.relayUrl === B) {
+            await gate.promise;
+            return { status: 400 };
+        }
+    };
+
+    const result = await client.send(client.publicKeyHex, "hi");
+
+    assert.deepEqual(result.delivered, [A]);
+    assert.deepEqual(result.failed, []);
+    assert.deepEqual(result.pending, [B]);
+    assert.deepEqual(of(EventTypes.ERROR), []);
+
+    gate.resolve();
+    await tick();
+    await tick();
+
+    const [error] = of(EventTypes.ERROR);
+    assert.equal(error.relayUrl, B);
+    assert.equal(error.hash, result.hash);
+    assert.match(error.error.message, /400/);
+    assert.deepEqual(result.failed, [], "the result is a snapshot");
+});
+
+test("send: waits past failures for a relay that accepts", async (t) => {
+
+    const { client, relays } = await startFakeClient(t, { relayUrls: [A, B] });
+    const gate = deferred();
+
+    relays.hook = async (request) => {
+        if (request.method === "POST") {
+            if (request.relayUrl === A) {
+                return { status: 400 };
+            }
+            await gate.promise;
+        }
+    };
+
+    const sending = client.send(client.publicKeyHex, "hi");
+    assert.equal(await isSettled(sending), false);
+
+    gate.resolve();
+    const { delivered, failed, pending } = await sending;
+
+    assert.deepEqual(delivered, [B]);
+    assert.deepEqual(failed.map(f => f.relayUrl), [A]);
+    assert.deepEqual(pending, []);
+});
+
+test("send: stopping while a relay answers still resolves", async (t) => {
+
+    const { client, relays } = await startFakeClient(t, { relayUrls: [A] });
+    const gate = deferred();
+
+    relays.hook = async (request) => {
+        if (request.method === "POST") {
+            await gate.promise;
+        }
+    };
+
+    const sending = client.send(client.publicKeyHex, "hi");
+
+    while (posts(relays).length === 0) {
+        await tick();
+    }
+
+    await client.stop();
+    gate.resolve();
+
+    assert.deepEqual((await sending).delivered, [A]);
 });
 
 test("send: skips disabled relays", async (t) => {
@@ -878,6 +956,33 @@ test("relaysPut waits for running steps before rebuilding", async (t) => {
     assert.deepEqual([...client.sessions.keys()].sort(), [A, B]);
 });
 
+test("a relay change or stop cancels a hanging request instead of waiting for it", async (t) => {
+
+    const { client, relays, of } = await startFakeClient(t, { relayUrls: [A] });
+
+    relays.hook = (request) => request.method === "GET" ? hang(request) : null;
+
+    const hanging = async () => {
+        const before = gets(relays, A).length;
+        client.sync();
+        while (gets(relays, A).length === before) {
+            await tick();
+        }
+    };
+
+    await hanging();
+    await client.relaysPut({ relayUrl: B, relayType: "archive", disabled: true });
+
+    const [a] = await client.relaysGet({ relayUrl: A });
+    assert.equal(a.failureCount, 0, "not the relay's failure");
+    assert.deepEqual(of(EventTypes.ERROR), []);
+
+    // The relay change itself started another sync, which hangs again.
+    await tick();
+    await client.stop();
+    assert.equal(client.status, ClientStatus.STOPPED);
+});
+
 test("concurrent relay changes all land", async (t) => {
 
     const { client } = await startFakeClient(t);
@@ -1118,6 +1223,9 @@ test("send: a throttled relay is a typed failure, alone or among others", async 
     const { client, clock, relays, bob } = await startNotifyClient(t);
 
     relays.hook = throttling(A, 3600);
+
+    await client.sync();
+    await tick();
 
     const { delivered, failed } = await client.send(bob.publicKeyHex, "one of two");
 

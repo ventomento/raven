@@ -345,3 +345,19 @@ test("exportPublicBytes matches exportPublicHex", async () => {
     hex
   );
 });
+test("PrivateIdentity constructor requires publicKeyHex", async () => {
+  const { privateKey, publicKey, publicKeyHex } =
+    await PrivateIdentity.generate();
+
+  for (const bad of [undefined, null, "", "ab", publicKeyHex.slice(1) + "G"]) {
+    assert.throws(
+      () => new PrivateIdentity({ privateKey, publicKey, publicKeyHex: bad }),
+      /publicKeyHex must be/
+    );
+  }
+
+  assert.equal(
+    new PrivateIdentity({ privateKey, publicKey, publicKeyHex }).publicKeyHex,
+    publicKeyHex
+  );
+});

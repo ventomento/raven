@@ -255,6 +255,23 @@ test("a storage error rejects the ingest, and later ingests still run", async ()
     assert.equal((await storage.envelopesGet()).length, 1);
 });
 
+test("an envelope is stored in one call with its conversation, so neither can be lost alone", async () => {
+
+    const { bob, alice, storage, ingestor } = await setup();
+    const calls = [];
+    const envelopesPut = storage.envelopesPut;
+
+    storage.envelopesPut = (...args) => { calls.push(args); return envelopesPut.apply(storage, args); };
+    storage.conversationsPut = async () => { throw new Error("not separately"); };
+
+    const sent = await envelopeFor(alice, bob);
+    await ingestor.ingest([sent.buffer]);
+
+    const [[record, conversation]] = calls;
+    assert.equal(record.hash, sent.hash);
+    assert.deepEqual(await storage.conversationsGet(), [conversation]);
+});
+
 test("the same envelope ingested by two relays at once is stored and counted once", async () => {
 
     const { bob, alice, storage, ingestor, of } = await setup({ storage: new SlowStorage() });

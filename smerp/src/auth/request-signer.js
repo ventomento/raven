@@ -8,6 +8,7 @@ import {
     PublicIdentity,
     deriveSharedSecret,
     deriveHmacKey,
+    KeyCache,
     sha256,
     hmacSha256,
     verifyHmacSha256,
@@ -85,8 +86,6 @@ export function normalizePkh(value) {
 
 export class RequestVerifier {
 
-    static MAX_CACHED_KEYS = 1000;
-
     constructor({
         identity,
         clock = RealClock,
@@ -98,7 +97,7 @@ export class RequestVerifier {
         this.identity = identity;
         this.clock = clock;
         this.maxSkewSeconds = maxSkewSeconds;
-        this.keys = new Map();
+        this.keys = new KeyCache();
     }
 
     // arrivedAt is when the request arrived, for a relay that reads the body
@@ -172,22 +171,11 @@ export class RequestVerifier {
         return Number.isInteger(ts) && Math.abs(now - ts) <= this.maxSkewSeconds;
     }
 
-    async #keyFor(pkh) {
+    #keyFor(pkh) {
 
-        let key = this.keys.get(pkh);
-
-        if (!key) {
-
-            key = await hmacKeyFor(this.identity, await PublicIdentity.fromPublicHex(pkh));
-
-            if (this.keys.size >= RequestVerifier.MAX_CACHED_KEYS) {
-                this.keys.delete(this.keys.keys().next().value);
-            }
-
-            this.keys.set(pkh, key);
-        }
-
-        return key;
+        return this.keys.get(pkh, async () =>
+            hmacKeyFor(this.identity, await PublicIdentity.fromPublicHex(pkh))
+        );
     }
 }
 

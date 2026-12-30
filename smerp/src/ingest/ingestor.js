@@ -40,7 +40,7 @@ export class Ingestor {
         this.onConversation = onConversation;
         this.onRejected = onRejected;
 
-        this.publicKeyHex = identity.publicKeyHex ?? null;
+        this.publicKeyHex = identity.publicKeyHex;
         this.lastReceivedAt = 0;
         this.queue = Promise.resolve();
     }
@@ -108,8 +108,6 @@ export class Ingestor {
 
     async ingestBatch(frames, relayUrl) {
 
-        this.publicKeyHex ??= await this.identity.exportPublicHex();
-
         let stored = 0;
 
         for (const bytes of frames) {
@@ -141,9 +139,11 @@ export class Ingestor {
 
         const record = this.toRecord(hash, decrypted);
 
-        await this.storage.envelopesPut(record);
+        const { conversation, created } = await this.conversationWith(record);
 
-        const { conversation, created } = await this.updateConversation(record);
+        // Together: an envelope stored without its conversation would be
+        // skipped as a duplicate from then on, and never show up.
+        await this.storage.envelopesPut(record, conversation);
 
         this.onEnvelope(record);
         this.onConversation(conversation, created);
@@ -176,7 +176,8 @@ export class Ingestor {
         };
     }
 
-    async updateConversation(record) {
+    // The conversation as it is once it holds the record.
+    async conversationWith(record) {
 
         const { publicKeyHex } = record;
 
@@ -191,8 +192,6 @@ export class Ingestor {
             lastMessageAt: Math.max(existing?.lastMessageAt ?? 0, record.sentAt),
             ...(record.direction === "inbound" && { hasInbound: true }),
         };
-
-        await this.storage.conversationsPut(conversation);
 
         return { conversation, created: !existing };
     }

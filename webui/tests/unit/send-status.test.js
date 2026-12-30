@@ -35,15 +35,23 @@ test("other errors keep their message", () => {
 test("partly delivered: names the throttled relay only", () => {
 
   assert.equal(
-    describeSendResult({ delivered: ["http://a"], failed: [] }, NOW),
+    describeSendResult({ delivered: ["http://a"], failed: [], pending: [] }, NOW),
     "Sent to 1 of 1 relays."
   );
   assert.equal(
-    describeSendResult({ delivered: ["http://a"], failed: [throttled("http://b")] }, NOW),
+    describeSendResult({ delivered: ["http://a"], failed: [throttled("http://b")], pending: [] }, NOW),
     `Sent to 1 of 2 relays. http://b is rate limiting you until ${at}.`
   );
   assert.equal(
-    describeSendResult({ delivered: ["http://a"], failed: [{ relayUrl: "http://b", error: new Error("x") }] }, NOW),
+    describeSendResult({ delivered: ["http://a"], failed: [{ relayUrl: "http://b", error: new Error("x") }], pending: [] }, NOW),
     "Sent to 1 of 2 relays."
+  );
+});
+
+test("relays that have not answered yet are counted as such", () => {
+
+  assert.equal(
+    describeSendResult({ delivered: ["http://a"], failed: [], pending: ["http://b"] }, NOW),
+    "Sent to 1 of 2 relays, still sending to 1."
   );
 });

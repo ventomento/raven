@@ -104,6 +104,31 @@ export function storageContract(test, makeStorage) {
         assert.deepEqual(seen, ["e", "d", "c", "b", "a"]);
     });
 
+    test("beforeSentAt works across conversations too", async (t) => {
+        const storage = await seeded(t);
+        assert.deepEqual(hashes(await storage.envelopesGet({ beforeSentAt: 3000, limit: 2 })), ["c", "b"]);
+    });
+
+    test("an absurd sentAt from a peer's clock is still listed", async (t) => {
+        const storage = await seeded(t);
+        await storage.envelopesPut(envelope("future", Number(2n ** 64n - 1n) * 1000, 1));
+        assert.deepEqual(hashes(await storage.envelopesGet({ publicKeyHex: "conversationA", limit: 2 })), ["future", "e"]);
+    });
+
+    test("an envelope and its conversation are stored together, or neither", async (t) => {
+        const storage = await fresh(t);
+        const conversation = { publicKeyHex: "conversationA", unreadCount: 1 };
+
+        assert.equal(await storage.envelopesPut(envelope("a", 1, 1), conversation), "a");
+        assert.deepEqual(await storage.conversationsGet(), [conversation]);
+
+        const uncloneable = { publicKeyHex: "conversationB", broken: () => {} };
+
+        await assert.rejects(storage.envelopesPut(envelope("b", 2, 2, "conversationB"), uncloneable));
+        assert.deepEqual(hashes(await storage.envelopesGet()), ["a"]);
+        assert.deepEqual(await storage.conversationsGet(), [conversation]);
+    });
+
     test("hash lookup", async (t) => {
         const storage = await seeded(t);
         assert.deepEqual(hashes(await storage.envelopesGet({ hash: "c" })), ["c"]);

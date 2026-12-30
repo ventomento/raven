@@ -182,8 +182,10 @@ test("an envelope held by several relays is stored and counted once", async (t) 
     const bobEnvelopes = collect(bob, EventTypes.ENVELOPE);
 
     const sent = await alice.send(bob.publicKeyHex, "hi");
-    assert.equal(sent.delivered.length, 2);
+    assert.equal(sent.delivered.length + sent.pending.length, 2);
 
+    // send() returns on the first relay; wait until both hold the envelope.
+    await settle();
     await bob.sync();
     await settle();
 
@@ -295,7 +297,7 @@ test("a dead relay does not stop sends or syncs through a live one", async (t) =
 
     const sent = await alice.send(bob.publicKeyHex, "hi");
     assert.deepEqual(sent.delivered, [live.relayUrl]);
-    assert.deepEqual(sent.failed.map(f => f.relayUrl), [dead.relayUrl]);
+    assert.deepEqual([...sent.failed.map(f => f.relayUrl), ...sent.pending], [dead.relayUrl]);
 
     const [deadRecord] = await bob.relaysGet({ relayUrl: dead.relayUrl });
     assert.equal(deadRecord.failureCount, 1);

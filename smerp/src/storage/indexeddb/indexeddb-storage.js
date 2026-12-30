@@ -2,140 +2,87 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import {
-  StorageInterface,
-  newestFirst,
-} from "../storage-interface.js";
+import { StorageInterface, selectEnvelopes } from "../storage-interface.js";
+import { STORES, CONVERSATION_SENT_AT, openDatabase } from "./open-database.js";
 
-import {
-  STORES,
-  INDEXES,
-} from "./constants.js";
-
-import {
-  openDatabase,
-} from "./open-database.js";
-
-export class IndexedDbStorage
-  extends StorageInterface {
+// IndexedDB clones records on the way in and out, so callers never share an
+// object with the database.
+export class IndexedDbStorage extends StorageInterface {
 
   constructor(key) {
     super();
 
-    this.databaseName =
-      `storage-${key}`;
-
+    this.databaseName = `storage-${key}`;
     this.db = null;
   }
 
   async init() {
-
-    if (this.db) {
-      return;
-    }
-
-    this.db =
-      await openDatabase(
-        this.databaseName
-      );
+    this.db ??= await openDatabase(this.databaseName);
   }
 
   async close() {
-
-    if (!this.db) {
-      return;
-    }
-
-    this.db.close();
+    this.db?.close();
     this.db = null;
   }
 
   async envelopesGet(options = {}) {
 
     if (options.hash) {
-      return this.#getEnvelopeByHash(
-        options.hash
-      );
+      return this.#getByKey(STORES.ENVELOPES, options.hash);
     }
 
     if (options.publicKeyHex) {
-      return this.#getEnvelopesByConversation(
-        options
-      );
+      return this.#getConversationEnvelopes(options);
     }
 
-    const envelopes = await this.#getAll(
-      STORES.ENVELOPES
-    );
-
-    return envelopes.sort(newestFirst);
+    return selectEnvelopes(await this.#getAll(STORES.ENVELOPES), options);
   }
 
-  async envelopesPut(record) {
+  async envelopesPut(record, conversation = null) {
 
-    await this.#put(
-      STORES.ENVELOPES,
-      record
-    );
+    const stores = conversation
+      ? [STORES.ENVELOPES, STORES.CONVERSATIONS]
+      : [STORES.ENVELOPES];
+
+    await this.#write(stores, tx => {
+
+      tx.objectStore(STORES.ENVELOPES).put(record);
+
+      if (conversation) {
+        tx.objectStore(STORES.CONVERSATIONS).put(conversation);
+      }
+    });
 
     return record.hash;
   }
 
-  async conversationsGet(
-    options = {}
-  ) {
+  async conversationsGet({ publicKeyHex } = {}) {
 
-    if (
-      options.publicKeyHex
-    ) {
-
-      return this.#getByKey(
-        STORES.CONVERSATIONS,
-        options.publicKeyHex
-      );
-    }
-
-    return this.#getAll(
-      STORES.CONVERSATIONS
-    );
+    return publicKeyHex
+      ? this.#getByKey(STORES.CONVERSATIONS, publicKeyHex)
+      : this.#getAll(STORES.CONVERSATIONS);
   }
 
-  async conversationsPut(
-    record
-  ) {
+  async conversationsPut(record) {
 
-    await this.#put(
-      STORES.CONVERSATIONS,
-      record
+    await this.#write([STORES.CONVERSATIONS], tx =>
+      tx.objectStore(STORES.CONVERSATIONS).put(record)
     );
 
     return record.publicKeyHex;
   }
 
-  async relaysGet(
-    options = {}
-  ) {
+  async relaysGet({ relayUrl } = {}) {
 
-    if (
-      options.relayUrl
-    ) {
-
-      return this.#getByKey(
-        STORES.RELAYS,
-        options.relayUrl
-      );
-    }
-
-    return this.#getAll(
-      STORES.RELAYS
-    );
+    return relayUrl
+      ? this.#getByKey(STORES.RELAYS, relayUrl)
+      : this.#getAll(STORES.RELAYS);
   }
 
   async relaysPut(record) {
 
-    await this.#put(
-      STORES.RELAYS,
-      record
+    await this.#write([STORES.RELAYS], tx =>
+      tx.objectStore(STORES.RELAYS).put(record)
     );
 
     return record.relayUrl;
@@ -143,288 +90,100 @@ export class IndexedDbStorage
 
   async relaysDelete({ relayUrl }) {
 
-    const existing =
-      await this.#getByKey(
-        STORES.RELAYS,
-        relayUrl
-      );
+    let counted;
 
-    if (existing.length === 0) {
-      return 0;
+    await this.#write([STORES.RELAYS], tx => {
+      const store = tx.objectStore(STORES.RELAYS);
+      counted = store.count(relayUrl);
+      store.delete(relayUrl);
+    });
+
+    return counted.result;
+  }
+
+  // Resolves once the transaction is committed, not when its requests succeed:
+  // a commit can still fail, for example when the disk is full. All of the
+  // writes land, or none.
+  #write(stores, run) {
+
+    return new Promise((resolve, reject) => {
+
+      const tx = this.db.transaction(stores, "readwrite");
+
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+
+      try {
+        run(tx);
+      }
+      catch (error) {
+        reject(error);
+        tx.abort();
+      }
+    });
+  }
+
+  #read(store, run) {
+
+    return new Promise((resolve, reject) => {
+
+      const request = run(this.db.transaction(store, "readonly").objectStore(store));
+
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async #getByKey(storeName, key) {
+
+    const record = await this.#read(storeName, store => store.get(key));
+
+    return record ? [record] : [];
+  }
+
+  #getAll(storeName) {
+    return this.#read(storeName, store => store.getAll());
+  }
+
+  // Newest first, through the index, so a page reads only its own records.
+  #getConversationEnvelopes({ publicKeyHex, beforeSentAt, beforeReceivedAt, limit }) {
+
+    // An array sorts after every number, so [key, []] is past the newest.
+    const before = [publicKeyHex, beforeSentAt ?? []];
+
+    if (beforeSentAt !== undefined && beforeReceivedAt !== undefined) {
+      before.push(beforeReceivedAt);
     }
 
-    await this.#delete(
-      STORES.RELAYS,
-      relayUrl
-    );
+    const range = IDBKeyRange.bound([publicKeyHex], before, false, true);
 
-    return 1;
+    return new Promise((resolve, reject) => {
+
+      const records = [];
+
+      const request = this.db
+        .transaction(STORES.ENVELOPES, "readonly")
+        .objectStore(STORES.ENVELOPES)
+        .index(CONVERSATION_SENT_AT)
+        .openCursor(range, "prev");
+
+      request.onerror = () => reject(request.error);
+
+      request.onsuccess = () => {
+
+        const cursor = request.result;
+
+        if (cursor) {
+          records.push(cursor.value);
+        }
+
+        if (!cursor || records.length === limit) {
+          resolve(records);
+          return;
+        }
+
+        cursor.continue();
+      };
+    });
   }
-
-  async #delete(
-    storeName,
-    key
-  ) {
-
-    return new Promise(
-      (resolve, reject) => {
-
-        const tx =
-          this.db.transaction(
-            storeName,
-            "readwrite"
-          );
-
-        const request =
-          tx.objectStore(
-            storeName
-          ).delete(key);
-
-        request.onsuccess =
-          () => resolve();
-
-        request.onerror =
-          () => reject(
-            request.error
-          );
-      }
-    );
-  }
-
-  async #put(
-    storeName,
-    record
-  ) {
-
-    return new Promise(
-      (resolve, reject) => {
-
-        const tx =
-          this.db.transaction(
-            storeName,
-            "readwrite"
-          );
-
-        const store =
-          tx.objectStore(
-            storeName
-          );
-
-        const request =
-          store.put(
-            structuredClone(
-              record
-            )
-          );
-
-        request.onsuccess =
-          () => resolve();
-
-        request.onerror =
-          () => reject(
-            request.error
-          );
-      }
-    );
-  }
-
-  async #getByKey(
-    storeName,
-    key
-  ) {
-
-    return new Promise(
-      (resolve, reject) => {
-
-        const tx =
-          this.db.transaction(
-            storeName,
-            "readonly"
-          );
-
-        const store =
-          tx.objectStore(
-            storeName
-          );
-
-        const request =
-          store.get(key);
-
-        request.onsuccess =
-          () => {
-
-            const result =
-              request.result;
-
-            if (!result) {
-              resolve([]);
-              return;
-            }
-
-            resolve([
-              structuredClone(
-                result
-              )
-            ]);
-          };
-
-        request.onerror =
-          () => reject(
-            request.error
-          );
-      }
-    );
-  }
-
-  async #getEnvelopeByHash(
-    hash
-  ) {
-
-    return this.#getByKey(
-      STORES.ENVELOPES,
-      hash
-    );
-  }
-
-  async #getAll(
-    storeName
-  ) {
-
-    return new Promise(
-      (resolve, reject) => {
-
-        const tx =
-          this.db.transaction(
-            storeName,
-            "readonly"
-          );
-
-        const store =
-          tx.objectStore(
-            storeName
-          );
-
-        const request =
-          store.getAll();
-
-        request.onsuccess =
-          () => {
-
-            resolve(
-              structuredClone(
-                request.result
-              )
-            );
-          };
-
-        request.onerror =
-          () => reject(
-            request.error
-          );
-      }
-    );
-  }
-
-  async #getEnvelopesByConversation(
-    {
-      publicKeyHex,
-      beforeSentAt,
-      beforeReceivedAt,
-      limit,
-    }
-  ) {
-
-    return new Promise(
-      (resolve, reject) => {
-
-        const tx =
-          this.db.transaction(
-            STORES.ENVELOPES,
-            "readonly"
-          );
-
-        const store =
-          tx.objectStore(
-            STORES.ENVELOPES
-          );
-
-        const index =
-          store.index(
-            INDEXES.CONVERSATION_SENT_AT
-          );
-
-        const results = [];
-
-        const upperKey =
-          beforeSentAt === undefined
-            ? [publicKeyHex, Number.MAX_SAFE_INTEGER]
-            : beforeReceivedAt === undefined
-              ? [publicKeyHex, beforeSentAt]
-              : [publicKeyHex, beforeSentAt, beforeReceivedAt];
-
-        const range =
-          IDBKeyRange.bound(
-            [
-              publicKeyHex,
-              -Infinity,
-            ],
-            upperKey,
-            false,
-            true
-          );
-
-        const request =
-          index.openCursor(
-            range,
-            "prev"
-          );
-
-        request.onsuccess =
-          (event) => {
-
-            const cursor =
-              event.target.result;
-
-            if (!cursor) {
-
-              resolve(
-                structuredClone(
-                  results
-                )
-              );
-
-              return;
-            }
-
-            results.push(
-              cursor.value
-            );
-
-            if (
-              limit &&
-              results.length >=
-                limit
-            ) {
-
-              resolve(
-                structuredClone(
-                  results
-                )
-              );
-
-              return;
-            }
-
-            cursor.continue();
-          };
-
-        request.onerror =
-          () => reject(
-            request.error
-          );
-      }
-    );
-  }
-  
-
 }

@@ -9,10 +9,11 @@ export class PublicIdentity {
 }
 
 export class PrivateIdentity {
-  constructor(keys: { privateKey: CryptoKey; publicKey: CryptoKey; publicKeyHex?: string | null });
+  constructor(keys: { privateKey: CryptoKey; publicKey: CryptoKey; publicKeyHex: string });
   readonly privateKey: CryptoKey;
   readonly publicKey: CryptoKey;
-  readonly publicKeyHex: string | null;
+  /** 64 lowercase hex digits. */
+  readonly publicKeyHex: string;
   static generate(): Promise<PrivateIdentity>;
   static fromPrivateKeyHex(privateKeyHex: string): Promise<PrivateIdentity>;
   exportPrivateHex(): Promise<string>;

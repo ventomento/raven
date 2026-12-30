@@ -11,9 +11,17 @@ export class TransportDefault extends TransportInterface {
     options = {},
     timeout = 10000,
     maxBytes = MAX_RESPONSE_BYTES,
+    signal = null,
   }) {
 
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+
+    if (signal?.aborted) {
+      cancel();
+    }
+
+    signal?.addEventListener("abort", cancel);
 
     const timeoutId = setTimeout(() => {
       controller.abort();
@@ -39,12 +47,13 @@ export class TransportDefault extends TransportInterface {
     } catch (error) {
 
       if (error.name === "AbortError") {
-        throw new Error(`Request timeout after ${timeout}ms`);
+        throw new Error(signal?.aborted ? "Request cancelled" : `Request timeout after ${timeout}ms`);
       }
 
       throw error;
     } finally {
       clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", cancel);
     }
   }
 }

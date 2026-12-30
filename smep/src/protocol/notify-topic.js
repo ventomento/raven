@@ -22,7 +22,7 @@ export async function notifyTopic(identity, senderPublicKeyHex, recipientPublicK
   insist(senderPublicKeyHex, "string");
   insist(recipientPublicKeyHex, "string");
 
-  const own = (identity.publicKeyHex ?? await identity.exportPublicHex()).toLowerCase();
+  const own = identity.publicKeyHex;
   const sender = senderPublicKeyHex.toLowerCase();
   const recipient = recipientPublicKeyHex.toLowerCase();
 

@@ -70,7 +70,7 @@ export class RequestBuilder {
             method,
             target,
             body,
-            pkh: this.identity.publicKeyHex ?? await this.identity.exportPublicHex(),
+            pkh: this.identity.publicKeyHex,
             timestamp: Math.floor(this.clock.now() / 1000).toString(),
             hmacKey: await this.hmacKey(relayPkh),
         });

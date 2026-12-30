@@ -4,17 +4,10 @@ export class VirtualClock {
 
     constructor(start = 1_000_000) {
         this.t = start;
-        this.timers = [];
         this.alarms = [];
-        this.scheduled = false;
     }
 
     now = () => this.t;
-
-    sleep = (ms) => new Promise(resolve => {
-        this.timers.push({ at: this.t + ms, resolve });
-        this.#schedule();
-    });
 
     timer = (ms, fn) => {
 
@@ -76,34 +69,6 @@ export class VirtualClock {
             this.alarms.shift().fn();
         }
     }
-
-    #schedule() {
-
-        if (this.scheduled) {
-            return;
-        }
-
-        this.scheduled = true;
-
-        setImmediate(() => {
-
-            this.scheduled = false;
-            this.timers.sort((a, b) => a.at - b.at);
-
-            const next = this.timers.shift();
-
-            if (!next) {
-                return;
-            }
-
-            this.t = Math.max(this.t, next.at);
-            next.resolve();
-
-            if (this.timers.length) {
-                this.#schedule();
-            }
-        });
-    }
 }
 
 export class FakeRelays {
@@ -140,7 +105,7 @@ export class FakeRelays {
         return response;
     };
 
-    async respond({ url, options = {} }) {
+    async respond({ url, options = {}, signal }) {
 
         const parsed = new URL(url);
 
@@ -152,6 +117,7 @@ export class FakeRelays {
             headers: options.headers ?? {},
             body: options.body,
             url,
+            signal,
             at: this.clock.now(),
         };
 
@@ -204,3 +170,8 @@ export class FakeRelays {
 }
 
 export const tick = () => new Promise(resolve => setImmediate(resolve));
+
+// A relay that never answers: the request ends only when its signal aborts.
+export const hang = ({ signal }) => new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(new Error("aborted")));
+});

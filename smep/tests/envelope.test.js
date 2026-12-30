@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { EnvelopeWriter } from "../src/envelope/envelope-writer.js";
+import { writeHeader, writeEnvelope } from "../src/envelope/envelope-writer.js";
 import { readEnvelope } from "../src/envelope/envelope-reader.js";
 import { EnvelopeLayout } from "../src/envelope/layout.js";
 
@@ -35,25 +35,17 @@ function createBody(ciphertextLength = 64) {
   };
 }
 
-function writeEnvelope(fields, body) {
-  const ciphertextLength = body.ciphertext_with_tag.length - SIZES.TAG;
-  const writer = new EnvelopeWriter(EnvelopeWriter.size(ciphertextLength));
+function envelopeOf(fields, body) {
+  const header = writeHeader(fields, body.ciphertext_with_tag.length - SIZES.TAG);
 
-  writer.writeHeader(fields);
-  writer.writeBody(body);
-
-  return writer.finish();
-}
-
-function newWriter(ciphertextLength = 64) {
-  return new EnvelopeWriter(EnvelopeWriter.size(ciphertextLength));
+  return writeEnvelope({ header, ...body });
 }
 
 test("write -> read roundtrip", () => {
   const fields = createHeaderFields();
   const body = createBody(128);
 
-  const buffer = writeEnvelope(fields, body);
+  const buffer = envelopeOf(fields, body);
 
   assert.ok(buffer instanceof ArrayBuffer);
 
@@ -79,7 +71,7 @@ test("write -> read roundtrip", () => {
 });
 
 test("minimum valid payload", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody(0));
+  const buffer = envelopeOf(createHeaderFields(), createBody(0));
 
   const envelope = readEnvelope(buffer);
 
@@ -89,7 +81,7 @@ test("minimum valid payload", () => {
 
 test("read envelope is frozen", () => {
   const envelope = readEnvelope(
-    writeEnvelope(createHeaderFields(), createBody())
+    envelopeOf(createHeaderFields(), createBody())
   );
 
   assert.ok(Object.isFrozen(envelope));
@@ -100,24 +92,15 @@ test("read envelope is frozen", () => {
 });
 
 test("writeHeader returns the header bytes of the final envelope", () => {
-  const writer = newWriter(32);
-
-  const header = writer.writeHeader(createHeaderFields());
+  const body = createBody(32);
+  const header = writeHeader(createHeaderFields(), 32);
 
   assert.equal(header.length, HEADER_SIZE);
-
-  const headerCopy = header.slice();
-
-  writer.writeBody(createBody(32));
-
-  assert.deepEqual(
-    new Uint8Array(writer.finish(), 0, HEADER_SIZE),
-    headerCopy
-  );
+  assert.deepEqual(new Uint8Array(writeEnvelope({ header, ...body }), 0, HEADER_SIZE), header);
 });
 
-test("writeHeader takes payload_size from the buffer size", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody(10));
+test("payload_size counts the iv, the ciphertext and the tag", () => {
+  const buffer = envelopeOf(createHeaderFields(), createBody(10));
 
   assert.equal(
     new DataView(buffer).getUint32(PAYLOAD_SIZE_OFFSET, false),
@@ -125,80 +108,20 @@ test("writeHeader takes payload_size from the buffer size", () => {
   );
 });
 
-test("size() rejects a negative or non-integer length", () => {
-  assert.throws(() => EnvelopeWriter.size(-1));
-  assert.throws(() => EnvelopeWriter.size(1.5));
-});
-
-test("constructor rejects a size below the minimum envelope", () => {
-  assert.throws(
-    () => new EnvelopeWriter(HEADER_SIZE + SIZES.MIN_PAYLOAD - 1),
-    /byteSize too small/
-  );
-});
-
-test("writeBody before writeHeader throws", () => {
-  assert.throws(
-    () => newWriter().writeBody(createBody()),
-    /writeBody called out of order/
-  );
-});
-
-test("writeHeader twice throws", () => {
-  const writer = newWriter();
-
-  writer.writeHeader(createHeaderFields());
-
-  assert.throws(
-    () => writer.writeHeader(createHeaderFields()),
-    /writeHeader called out of order/
-  );
-});
-
-test("finish without body throws", () => {
-  const writer = newWriter();
-
-  writer.writeHeader(createHeaderFields());
-
-  assert.throws(() => writer.finish(), /did not fill buffer/);
-});
-
-test("writeBody rejects a body of the wrong length", () => {
-  const writer = newWriter(31);
-
-  writer.writeHeader(createHeaderFields());
-
-  assert.throws(
-    () => writer.writeBody(createBody(32)),
-    /ciphertext_with_tag must be 47 bytes/
-  );
-});
-
-
-test("rejects invalid timestamp type", () => {
-  const fields = createHeaderFields();
-
-  fields.timestamp = 123;
-
-  assert.throws(
-    () => newWriter().writeHeader(fields),
-    /timestamp must be uint64/
-  );
-});
-
-test("rejects invalid content_type", () => {
-  const fields = createHeaderFields();
-
-  fields.content_type = 256;
-
-  assert.throws(
-    () => newWriter().writeHeader(fields),
-    /content_type must be uint8/
-  );
+test("writeHeader rejects invalid fields", () => {
+  for (const [field, value] of [
+    ["sender_public_key", randomBytes(31)],
+    ["recipient_public_key", "ab".repeat(32)],
+    ["content_type", 256],
+    ["content_type", 1.5],
+    ["timestamp", 123],
+  ]) {
+    assert.throws(() => writeHeader({ ...createHeaderFields(), [field]: value }, 64), field);
+  }
 });
 
 test("rejects invalid version", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody());
+  const buffer = envelopeOf(createHeaderFields(), createBody());
 
   new Uint8Array(buffer)[0] = 0xff;
 
@@ -206,7 +129,7 @@ test("rejects invalid version", () => {
 });
 
 test("rejects truncated buffer", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody());
+  const buffer = envelopeOf(createHeaderFields(), createBody());
 
   assert.throws(() => {
     readEnvelope(buffer.slice(0, buffer.byteLength - 1));
@@ -214,7 +137,7 @@ test("rejects truncated buffer", () => {
 });
 
 test("rejects trailing bytes", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody());
+  const buffer = envelopeOf(createHeaderFields(), createBody());
 
   const extended = new Uint8Array(buffer.byteLength + 1);
   extended.set(new Uint8Array(buffer));
@@ -223,7 +146,7 @@ test("rejects trailing bytes", () => {
 });
 
 test("rejects payload smaller than minimum", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody());
+  const buffer = envelopeOf(createHeaderFields(), createBody());
 
   new DataView(buffer).setUint32(
     PAYLOAD_SIZE_OFFSET,
@@ -237,15 +160,20 @@ test("rejects payload smaller than minimum", () => {
 const MAX_CIPHERTEXT = MAX_SIZE - HEADER_SIZE - SIZES.MIN_PAYLOAD;
 
 test("an envelope of exactly the maximum size is written and read", () => {
-  const buffer = writeEnvelope(createHeaderFields(), createBody(MAX_CIPHERTEXT));
+  const buffer = envelopeOf(createHeaderFields(), createBody(MAX_CIPHERTEXT));
 
   assert.equal(buffer.byteLength, MAX_SIZE);
   assert.equal(readEnvelope(buffer).payload_size, MAX_SIZE - HEADER_SIZE);
 });
 
-test("size() and the constructor reject an envelope over the maximum", () => {
-  assert.throws(() => EnvelopeWriter.size(MAX_CIPHERTEXT + 1), /too large/);
-  assert.throws(() => new EnvelopeWriter(MAX_SIZE + 1), /too large/);
+test("writeHeader rejects an envelope over the maximum", () => {
+  assert.throws(() => writeHeader(createHeaderFields(), MAX_CIPHERTEXT + 1), /too large/);
+});
+
+test("rejects anything too short for a header, and anything but an ArrayBuffer", () => {
+  assert.throws(() => readEnvelope(new ArrayBuffer(0)), /too small/);
+  assert.throws(() => readEnvelope(new ArrayBuffer(HEADER_SIZE - 1)), /too small/);
+  assert.throws(() => readEnvelope(new Uint8Array(200)), /Expected ArrayBuffer/);
 });
 
 test("rejects an envelope over the maximum size", () => {

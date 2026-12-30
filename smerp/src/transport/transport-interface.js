@@ -8,6 +8,7 @@ export class TransportInterface {
     options,
     timeout,
     maxBytes,
+    signal,
   }) {
     throw new Error(
       "TransportInterface.transport() must be implemented by subclass"

@@ -2,83 +2,34 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import {
-  DB_VERSION,
-  STORES,
-  INDEXES,
-} from "./constants.js";
+const DB_VERSION = 1;
+
+export const STORES = Object.freeze({
+  ENVELOPES: "envelopes",
+  CONVERSATIONS: "conversations",
+  RELAYS: "relays",
+});
+
+export const CONVERSATION_SENT_AT = "conversationSentAt";
 
 export function openDatabase(databaseName) {
+
   return new Promise((resolve, reject) => {
 
-    const request =
-      indexedDB.open(
-        databaseName,
-        DB_VERSION
-      );
+    const request = indexedDB.open(databaseName, DB_VERSION);
 
-    request.onerror = () => {
-      reject(request.error);
-    };
+    request.onerror = () => reject(request.error);
 
+    // Only ever runs on a new database, as long as DB_VERSION is 1.
     request.onupgradeneeded = () => {
 
       const db = request.result;
 
-      if (
-        !db.objectStoreNames.contains(
-          STORES.ENVELOPES
-        )
-      ) {
+      db.createObjectStore(STORES.ENVELOPES, { keyPath: "hash" })
+        .createIndex(CONVERSATION_SENT_AT, ["publicKeyHex", "sentAt", "receivedAt"]);
 
-        const store =
-          db.createObjectStore(
-            STORES.ENVELOPES,
-            {
-              keyPath: "hash",
-            }
-          );
-
-        store.createIndex(
-          INDEXES.CONVERSATION_SENT_AT,
-          [
-            "publicKeyHex",
-            "sentAt",
-            "receivedAt",
-          ],
-          {
-            unique: false,
-          }
-        );
-      }
-
-      if (
-        !db.objectStoreNames.contains(
-          STORES.CONVERSATIONS
-        )
-      ) {
-
-        db.createObjectStore(
-          STORES.CONVERSATIONS,
-          {
-            keyPath: "publicKeyHex",
-          }
-        );
-      }
-
-      if (
-        !db.objectStoreNames.contains(
-          STORES.RELAYS
-        )
-      ) {
-
-        db.createObjectStore(
-          STORES.RELAYS,
-          {
-            keyPath: "relayUrl",
-          }
-        );
-      }
+      db.createObjectStore(STORES.CONVERSATIONS, { keyPath: "publicKeyHex" });
+      db.createObjectStore(STORES.RELAYS, { keyPath: "relayUrl" });
     };
 
     request.onsuccess = () => {
@@ -87,9 +38,7 @@ export function openDatabase(databaseName) {
 
       // Another tab deleting or upgrading the database waits until every
       // connection closes; close ours instead of holding it up.
-      db.onversionchange = () => {
-        db.close();
-      };
+      db.onversionchange = () => db.close();
 
       resolve(db);
     };

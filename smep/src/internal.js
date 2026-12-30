@@ -8,6 +8,7 @@ export * from "./index.js";
 
 export { insist } from "./util/util.js";
 export { deriveSharedSecret } from "./crypto/x25519.js";
+export { KeyCache } from "./crypto/key-cache.js";
 export { deriveHmacKey } from "./crypto/kdf.js";
 export { hmacSha256, verifyHmacSha256 } from "./crypto/hmac.js";
 export { sha256 } from "./crypto/hash.js";

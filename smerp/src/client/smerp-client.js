@@ -17,7 +17,7 @@ import { Logger } from "../log/logger.js";
 import { RealClock } from "../lib/clock.js";
 import { EventBus, EventTypes } from "../event/event-bus.js";
 import { Scheduler } from "../sync/scheduler.js";
-import { RelaySession } from "../session/relay-session.js";
+import { RelaySession, relayState } from "../session/relay-session.js";
 import { Ingestor } from "../ingest/ingestor.js";
 import { NotStartedError, DispatchError } from "./errors.js";
 import { NtfyNotifier, parseNtfyUrl } from "../notify/ntfy-notifier.js";
@@ -29,27 +29,8 @@ export const ClientStatus = Object.freeze({
     STOPPING: "stopping",
 });
 
-const SYNC_FIELDS = Object.freeze([
-    "cursor",
-    "epoch",
-    "relayPkh",
-    "failureCount",
-    "lastSuccessAt",
-    "lastFailureAt",
-    "lastFailureReason",
-    "throttledUntil",
-    "throttledSince",
-]);
-
-const NOTIFY_FIELDS = Object.freeze([
-    "cursor",
-    "epoch",
-    "relayPkh",
-    "failureCount",
-    "lastFailureReason",
-    "throttledUntil",
-    "throttledSince",
-]);
+// Changes to these alone are saved but not announced: every sync makes one.
+const QUIET_FIELDS = Object.freeze(["lastSuccessAt", "lastFailureAt"]);
 
 export class SmerpClient {
 
@@ -82,7 +63,7 @@ export class SmerpClient {
 
         this.eventBus = new EventBus();
         this.status = ClientStatus.STOPPED;
-        this.publicKeyHex = null;
+        this.publicKeyHex = identity.publicKeyHex;
 
         this.ingestor = null;
         this.scheduler = null;
@@ -103,10 +84,6 @@ export class SmerpClient {
         try {
 
             await this.storage.init();
-
-            this.publicKeyHex =
-                this.identity.publicKeyHex ??
-                await this.identity.exportPublicHex();
 
             this.ingestor = new Ingestor({
                 identity: this.identity,
@@ -164,11 +141,10 @@ export class SmerpClient {
         this.notifier = null;
 
         await this.relayChanges;
-        await this.scheduler.stop();
+        await this.stopSessions();
         await this.storage.close();
 
         this.scheduler = null;
-        this.sessions = new Map();
         this.ingestor = null;
 
         this.setStatus(ClientStatus.STOPPED);
@@ -197,6 +173,9 @@ export class SmerpClient {
         return this.syncing;
     }
 
+    // Resolves as soon as one relay accepts the envelope, so a relay that hangs
+    // holds nothing up. The posts still running go on, listed as pending; one
+    // that fails later is published as an ERROR with the envelope's hash.
     async send(recipientPublicKeyHex, plaintext, { contentType = defaultContentType(plaintext) } = {}) {
 
         this.assertRunning();
@@ -207,6 +186,8 @@ export class SmerpClient {
             throw new TypeError("plaintext must be string or Uint8Array");
         }
 
+        const sessions = [...this.sessions.values()];
+
         const recipient = await PublicIdentity.fromPublicHex(recipientPublicKeyHex);
 
         const envelopeBytes = await encrypt({
@@ -216,47 +197,68 @@ export class SmerpClient {
             contentType,
         });
 
-        const sessions = [...this.sessions.values()];
-
-        const results = await Promise.allSettled(
-            sessions.map(session => session.post(envelopeBytes))
-        );
-
-        const delivered = [];
-        const failed = [];
-
-        results.forEach((result, i) => {
-
-            const { relayUrl } = sessions[i];
-
-            if (result.status === "fulfilled") {
-                delivered.push(relayUrl);
-            }
-            else {
-                failed.push({ relayUrl, error: result.reason });
-            }
-        });
-
         const hash = await envelopeHash(envelopeBytes);
+
+        const { delivered, failed, pending } = await this.postToAll(sessions, envelopeBytes, hash);
 
         this.logger.info("send", {
             hash,
             delivered,
             failed: failed.map(({ relayUrl, error }) => ({ relayUrl, reason: error.message })),
+            pending,
         });
 
         if (delivered.length === 0) {
             throw new DispatchError(failed);
         }
 
-        void this.sync();
+        // stop() may have run while the relay answered; the envelope is sent.
+        if (this.status === ClientStatus.RUNNING) {
+            void this.sync();
+        }
+
         this.pushNotification(recipientPublicKeyHex, contentType);
 
-        return {
-            hash,
-            delivered,
-            failed,
-        };
+        return { hash, delivered, failed, pending };
+    }
+
+    // Resolves on the first relay that accepts, or once all have failed.
+    async postToAll(sessions, envelopeBytes, hash) {
+
+        const delivered = [];
+        const failed = [];
+        const pending = new Set(sessions.map(session => session.relayUrl));
+        let reported = false;
+
+        const posts = sessions.map(async session => {
+
+            const { relayUrl } = session;
+
+            try {
+                await session.post(envelopeBytes);
+                delivered.push(relayUrl);
+            }
+            catch (error) {
+
+                failed.push({ relayUrl, error });
+
+                if (reported) {
+                    this.logger.warn("late send failure", { hash, relayUrl, reason: error.message });
+                    this.publish({ type: EventTypes.ERROR, error, relayUrl, hash });
+                }
+
+                throw error;
+            }
+            finally {
+                pending.delete(relayUrl);
+            }
+        });
+
+        await Promise.any(posts).catch(() => {});
+
+        reported = true;
+
+        return { delivered: [...delivered], failed: [...failed], pending: [...pending] };
     }
 
     // Hands a sent message to the notifier, which batches the pushes. Best
@@ -342,7 +344,7 @@ export class SmerpClient {
 
             const [existing] = await this.storage.relaysGet({ relayUrl: relay.relayUrl });
 
-            const stored = { ...pick(existing, SYNC_FIELDS), ...relay };
+            const stored = { ...(existing && relayState(existing)), ...relay };
 
             await this.storage.relaysPut(stored);
 
@@ -374,12 +376,26 @@ export class SmerpClient {
         });
     }
 
+    // Cancels the running requests, so a relay that hangs is not waited for,
+    // but lets what was already received be stored. Afterwards a post still
+    // running can't save its session's state.
+    async stopSessions() {
+
+        const stopped = this.scheduler.stop();
+
+        for (const session of this.sessions.values()) {
+            session.cancel();
+        }
+
+        await stopped;
+
+        this.sessions = new Map();
+    }
+
     changeRelays(write) {
 
         const run = this.relayChanges.then(async () => {
-            await this.scheduler.stop();
-
-            this.sessions = new Map();
+            await this.stopSessions();
 
             try {
                 return await write();
@@ -456,7 +472,10 @@ export class SmerpClient {
 
         await this.storage.relaysPut(relay);
 
-        if (NOTIFY_FIELDS.some(field => relay[field] !== stored[field])) {
+        const changed = Object.keys(state)
+            .some(field => !QUIET_FIELDS.includes(field) && state[field] !== stored[field]);
+
+        if (changed) {
             this.publish({ type: EventTypes.RELAY, relay, deleted: false });
         }
 
@@ -493,17 +512,4 @@ function defaultContentType(plaintext) {
     return typeof plaintext === "string"
         ? ContentTypes.TEXT_UTF8
         : ContentTypes.UNKNOWN;
-}
-
-function pick(record, fields) {
-
-    const picked = {};
-
-    for (const field of fields) {
-        if (record?.[field] !== undefined) {
-            picked[field] = record[field];
-        }
-    }
-
-    return picked;
 }

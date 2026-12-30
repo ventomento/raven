@@ -136,3 +136,17 @@ test("redirects are not followed, even if the options ask for it", async (t) => 
 
     assert.equal(reached, false);
 });
+
+test("a signal cancels the request, before or while it runs", async (t) => {
+
+    const url = await startServer(t, () => {});
+
+    await assert.rejects(TransportDefault.transport({ url, signal: AbortSignal.abort() }), /cancelled/);
+
+    const controller = new AbortController();
+    const request = TransportDefault.transport({ url, signal: controller.signal });
+
+    setTimeout(() => controller.abort(), 20);
+
+    await assert.rejects(request, /cancelled/);
+});

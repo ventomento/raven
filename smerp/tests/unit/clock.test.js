@@ -11,14 +11,6 @@ test("now is wall time in ms", () => {
     assert.ok(now >= before && now <= Date.now());
 });
 
-test("sleep resolves after the delay", async () => {
-
-    const start = Date.now();
-    await RealClock.sleep(20);
-
-    assert.ok(Date.now() - start >= 15);
-});
-
 test("timer fires once, and its cancel stops it", async () => {
 
     let fired = 0;
@@ -28,7 +20,7 @@ test("timer fires once, and its cancel stops it", async () => {
     const cancel = RealClock.timer(5, () => cancelledFired++);
     cancel();
 
-    await RealClock.sleep(30);
+    await new Promise(resolve => setTimeout(resolve, 30));
 
     assert.equal(fired, 1);
     assert.equal(cancelledFired, 0);

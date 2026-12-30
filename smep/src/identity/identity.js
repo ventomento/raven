@@ -40,7 +40,7 @@ export class PrivateIdentity {
   constructor({
     privateKey,
     publicKey,
-    publicKeyHex = null
+    publicKeyHex
   }) {
 
     if (!(privateKey instanceof CryptoKey)) {
@@ -64,6 +64,12 @@ export class PrivateIdentity {
     if (publicKey.type !== "public") {
       throw new Error(
         "publicKey must be public"
+      );
+    }
+
+    if (!/^[0-9a-f]{64}$/.test(publicKeyHex)) {
+      throw new Error(
+        "publicKeyHex must be 64 lowercase hex digits"
       );
     }
 

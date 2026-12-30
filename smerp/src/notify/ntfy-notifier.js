@@ -51,8 +51,7 @@ export function parseNtfyUrl(ntfyUrl) {
 // are counted, and the next token pushes them as one notification carrying
 // the count and the emoji of the latest. Every push is its own notification on
 // the phone (no X-Sequence-ID), so a count covers only the messages since the
-// previous push. A peer that stays quiet until its bucket is full again is
-// dropped, so state exists only for active peers.
+// previous push.
 //
 // Everything is in memory and best effort: a timeout, no retry, nothing thrown.
 // A failed push is lost. On 429 its messages are counted again and go out when
@@ -105,11 +104,8 @@ export class NtfyNotifier {
         const peer = peerPublicKeyHex.toLowerCase();
         const entry = this.entryFor(peer);
 
-        entry.cancelIdle?.();
-        entry.cancelIdle = null;
-
         if (entry.pending === 0 && !this.isPaused() && entry.bucket.tryTake()) {
-            this.pushNow(peer, entry, 1, contentType);
+            void this.pushNow(peer, entry, 1, contentType);
             return;
         }
 
@@ -125,7 +121,6 @@ export class NtfyNotifier {
         for (const [peer, entry] of this.peers) {
 
             entry.cancelFlush?.();
-            entry.cancelIdle?.();
 
             if (entry.pending > 0 && !this.isPaused()) {
                 void this.push(peer, entry.pending, entry.lastContentType);
@@ -154,7 +149,6 @@ export class NtfyNotifier {
                 pending: 0,
                 lastContentType: null,
                 cancelFlush: null,
-                cancelIdle: null,
             };
 
             this.peers.set(peer, entry);
@@ -202,41 +196,17 @@ export class NtfyNotifier {
         entry.pending = 0;
         entry.lastContentType = null;
 
-        this.pushNow(peer, entry, messages, contentType);
+        void this.pushNow(peer, entry, messages, contentType);
     }
 
-    // Pushes, then puts the messages back on 429, or forgets the peer once it
-    // has been quiet long enough for its bucket to be full again.
-    pushNow(peer, entry, messages, contentType) {
+    // Pushes, and counts the messages again on 429.
+    async pushNow(peer, entry, messages, contentType) {
 
-        void this.push(peer, messages, contentType).then(throttled => {
+        const throttled = await this.push(peer, messages, contentType);
 
-            if (this.stopped) {
-                return;
-            }
-
-            if (throttled) {
-                const current = this.entryFor(peer);
-                const newer = current.pending > 0 ? current.lastContentType : contentType;
-                this.count(peer, current, messages, newer);
-            }
-        });
-
-        this.scheduleIdle(peer, entry);
-    }
-
-    scheduleIdle(peer, entry) {
-
-        entry.cancelIdle?.();
-
-        entry.cancelIdle = this.clock.timer(this.burst * this.refillMs, () => {
-
-            entry.cancelIdle = null;
-
-            if (entry.pending === 0 && !entry.cancelFlush && this.peers.get(peer) === entry) {
-                this.peers.delete(peer);
-            }
-        });
+        if (throttled && !this.stopped) {
+            this.count(peer, entry, messages, entry.lastContentType ?? contentType);
+        }
     }
 
     // Resolves to whether the server asked us to wait. Never rejects.
@@ -244,8 +214,7 @@ export class NtfyNotifier {
 
         try {
 
-            const own = this.identity.publicKeyHex ?? await this.identity.exportPublicHex();
-            const topic = await notifyTopic(this.identity, own, peer);
+            const topic = await notifyTopic(this.identity, this.identity.publicKeyHex, peer);
 
             const response = await this.transporter.transport({
                 url: `${this.ntfyUrl}/${topic}`,

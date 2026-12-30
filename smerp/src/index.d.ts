@@ -6,7 +6,6 @@ import { ContentType, PrivateIdentity } from "../../smep/src/index.js";
 
 export interface Clock {
   now(): number;
-  sleep(ms: number): Promise<void>;
   /** Runs `fn` after `ms`. Returns a function that cancels it. */
   timer(ms: number, fn: () => void): () => void;
 }
@@ -102,7 +101,11 @@ export interface Storage {
   init(): Promise<void>;
   close(): Promise<void>;
   envelopesGet(options?: EnvelopesQuery): Promise<StoredEnvelope[]>;
-  envelopesPut(record: StoredEnvelope): Promise<string>;
+  /**
+   * With a conversation, must store both or neither: an envelope stored
+   * without its conversation is never shown. Resolve once it is durable.
+   */
+  envelopesPut(record: StoredEnvelope, conversation?: StoredConversation | null): Promise<string>;
   conversationsGet(options?: { publicKeyHex?: string }): Promise<StoredConversation[]>;
   conversationsPut(record: StoredConversation): Promise<string>;
   relaysGet(options?: { relayUrl?: string }): Promise<StoredRelay[]>;
@@ -115,7 +118,7 @@ export class StorageInterface implements Storage {
   init(): Promise<void>;
   close(): Promise<void>;
   envelopesGet(options?: EnvelopesQuery): Promise<StoredEnvelope[]>;
-  envelopesPut(record: StoredEnvelope): Promise<string>;
+  envelopesPut(record: StoredEnvelope, conversation?: StoredConversation | null): Promise<string>;
   conversationsGet(options?: { publicKeyHex?: string }): Promise<StoredConversation[]>;
   conversationsPut(record: StoredConversation): Promise<string>;
   relaysGet(options?: { relayUrl?: string }): Promise<StoredRelay[]>;
@@ -139,6 +142,11 @@ export interface TransportRequest {
   options?: RequestInit;
   timeout?: number;
   maxBytes?: number;
+  /**
+   * Aborts when the client stops or its relays change. A transport that
+   * ignores it makes both wait for the request to end.
+   */
+  signal?: AbortSignal;
 }
 
 export interface TransportResponse {
@@ -221,7 +229,7 @@ export type ClientEvent =
   | (EventBase & { type: "relay"; relay: StoredRelay; deleted: boolean })
   | (EventBase & { type: "sync"; phase: "start" | "end" })
   | (EventBase & { type: "status"; status: ClientStatusValue })
-  | (EventBase & { type: "error"; error: Error; relayUrl?: string })
+  | (EventBase & { type: "error"; error: Error; relayUrl?: string; /** Set when a post failed after `send()` resolved. */ hash?: string })
   | (EventBase & { type: "rejected"; hash: string; reason: string; relayUrl: string | null });
 
 export type ClientEventOf<T extends EventType> = Extract<ClientEvent, { type: T }>;
@@ -244,15 +252,18 @@ export interface ClientOptions {
 
 export interface SendResult {
   hash: string;
+  /** The relays that had accepted the envelope when `send()` resolved: at least one. */
   delivered: string[];
+  /** Those that had failed by then. */
   failed: FailedRelay[];
+  /** Those still being posted to. A later failure is an `"error"` event with this `hash`. */
+  pending: string[];
 }
 
 export class SmerpClient {
   constructor(options: ClientOptions);
   readonly status: ClientStatusValue;
-  /** Null until `start()` has run. */
-  readonly publicKeyHex: string | null;
+  readonly publicKeyHex: string;
   readonly ntfyUrl: string;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -260,7 +271,7 @@ export class SmerpClient {
   on<T extends EventType>(eventType: T, callback: (event: ClientEventOf<T>) => unknown): () => void;
   /** Throws `NotStartedError` synchronously unless running. Resolves when the round ends. */
   sync(): Promise<void>;
-  /** Rejects with `DispatchError` if no relay accepted the envelope. */
+  /** Resolves when the first relay accepts the envelope. Rejects with `DispatchError` if none does. */
   send(
     recipientPublicKeyHex: string,
     plaintext: string | Uint8Array,
@@ -368,6 +379,8 @@ export class RelaySession implements SchedulerSession {
   state(): RelayState;
   step(): Promise<boolean>;
   notBefore(): number;
+  /** Aborts the running step's request. The session can't sync afterwards; posts go on. */
+  cancel(): void;
   /** Throws `RelayThrottledError` while throttled, and an error on anything but a 200. */
   post(envelopeBytes: ArrayBuffer | Uint8Array): Promise<unknown>;
 }

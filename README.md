@@ -75,6 +75,7 @@ Only what these entry points export is public API. The version stays at
 node --test smep/tests/ smerp/tests/ webui/tests/   # run the tests
 node smerp/tests/server/run-server.js               # mock relay on :8000
 node playground/repl.js                             # REPL with relays and clients
+node smerp/tests/browser/run.js [chromium]          # IndexedDB tests in a headless browser
 ```
 
 The tests, the mock relay, the playground and the web UI demo live only in

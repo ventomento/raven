@@ -5,7 +5,7 @@ import { PrivateIdentity } from "../../../smep/src/internal.js";
 import { RelaySession } from "../../src/session/relay-session.js";
 import { encodeBatch } from "../../src/protocol/index.js";
 import { RelayThrottledError } from "../../src/client/errors.js";
-import { VirtualClock } from "../helpers/fakes.js";
+import { VirtualClock, hang } from "../helpers/fakes.js";
 import { RecordingLogger } from "../helpers/relay-fixtures.js";
 
 const RELAY_URL = "http://relay.test";
@@ -710,4 +710,37 @@ test("post: a 200 ends a run of 429s and saves that, otherwise saves nothing", a
 
     await ctx.session.post(bytes(2));
     assert.equal(ctx.saved.length, 1);
+});
+
+test("post: failing to save what the relay taught us doesn't fail an accepted envelope", async () => {
+
+    const ctx = await setup({
+        relay: { throttledSince: 7 },
+        respond: () => status(200),
+        save: async () => { throw new Error("disk full"); },
+    });
+
+    await ctx.session.post(bytes(1));
+
+    assert.deepEqual(ctx.logger.warnings(), ["relay state not saved"]);
+});
+
+test("cancel ends a hanging step without blaming the relay, and leaves posts alone", async () => {
+
+    const ctx = await setup({ respond: request => request.options.method === "GET" ? hang(request) : status(200) });
+
+    const step = ctx.session.step();
+
+    while (ctx.requests.length === 0) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+
+    ctx.session.cancel();
+
+    assert.equal(await step, false);
+    assert.equal(ctx.session.failureCount, 0);
+    assert.equal(ctx.session.lastFailureReason, null);
+
+    await ctx.session.post(bytes(1));
+    assert.equal(ctx.requests.at(-1).signal, undefined);
 });

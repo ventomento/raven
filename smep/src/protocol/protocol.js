@@ -10,6 +10,7 @@ import {
 import { PrivateIdentity, PublicIdentity } from "../identity/identity.js";
 
 import { deriveAesKey } from "../crypto/kdf.js";
+import { KeyCache } from "../crypto/key-cache.js";
 
 import {
   encryptAesGcm,
@@ -20,14 +21,25 @@ import { randomIV } from "../crypto/random.js";
 import { sha256 } from "../crypto/hash.js";
 import { encodeUtf8, decodeUtf8 } from "../encoding/utf8.js";
 import { bytesToHex } from "../encoding/hex.js";
-import { EnvelopeWriter } from "../envelope/envelope-writer.js";
+import { writeHeader, writeEnvelope } from "../envelope/envelope-writer.js";
 import { readEnvelope } from "../envelope/envelope-reader.js";
 import { ContentTypes } from "../envelope/content-types.js";
 import { insist } from "../util/util.js";
 
-async function deriveEnvelopeKey(privateKey, peerPublicKey) {
-  const sharedSecret = await deriveSharedSecret(privateKey, peerPublicKey);
-  return deriveAesKey(sharedSecret);
+// One cache per identity, gone when the identity is.
+const envelopeKeys = new WeakMap();
+
+// The AES key an identity shares with a peer: the same in both directions.
+function envelopeKey(identity, peerPublicKeyHex) {
+
+  if (!envelopeKeys.has(identity)) {
+    envelopeKeys.set(identity, new KeyCache());
+  }
+
+  return envelopeKeys.get(identity).get(peerPublicKeyHex, async () => {
+    const peer = await PublicIdentity.fromPublicHex(peerPublicKeyHex);
+    return deriveAesKey(await deriveSharedSecret(identity.privateKey, peer.publicKey));
+  });
 }
 
 function encodePlaintext(
@@ -57,27 +69,25 @@ export async function createEnvelope({
 
   const plaintextBytes = encodePlaintext(plaintext);
 
-  const writer = new EnvelopeWriter(EnvelopeWriter.size(plaintextBytes.length));
+  const recipient_public_key = await exportPublicKeyBytes(recipient.publicKey);
 
-  const header = writer.writeHeader({
+  const header = writeHeader({
     sender_public_key: await exportPublicKeyBytes(sender.publicKey),
-    recipient_public_key: await exportPublicKeyBytes(recipient.publicKey),
+    recipient_public_key,
     timestamp: BigInt(Math.floor(Date.now() / 1000)),
     content_type: contentType,
-  });
+  }, plaintextBytes.length);
 
   const aes_gcm_iv = randomIV();
 
   const ciphertext_with_tag = await encryptAesGcm({
-    key: await deriveEnvelopeKey(sender.privateKey, recipient.publicKey),
+    key: await envelopeKey(sender, bytesToHex(recipient_public_key)),
     iv: aes_gcm_iv,
     plaintext: plaintextBytes,
     aad: header,
   });
 
-  writer.writeBody({ aes_gcm_iv, ciphertext_with_tag });
-
-  return writer.finish();
+  return writeEnvelope({ header, aes_gcm_iv, ciphertext_with_tag });
 }
 
 export async function envelopeHash(envelopeBytes) {
@@ -92,20 +102,16 @@ export async function decryptEnvelope({
   identity,
   envelope,
 }) {
-  const identityPublicHex = await identity.exportPublicHex();
-
   const envelopeSenderPublicHex = bytesToHex(envelope.sender_public_key);
   const envelopeRecipientPublicHex = bytesToHex(envelope.recipient_public_key);
 
   const peerPublicHex =
-    (identityPublicHex === envelopeSenderPublicHex)
+    (identity.publicKeyHex === envelopeSenderPublicHex)
       ? envelopeRecipientPublicHex
       : envelopeSenderPublicHex;
 
-  const peerPublicKey = (await PublicIdentity.fromPublicHex(peerPublicHex)).publicKey;
-
   let plaintext = await decryptAesGcm({
-    key: await deriveEnvelopeKey(identity.privateKey, peerPublicKey),
+    key: await envelopeKey(identity, peerPublicHex),
     iv: envelope.aes_gcm_iv,
     ciphertextWithTag: envelope.ciphertext_with_tag,
     aad: envelope.header,

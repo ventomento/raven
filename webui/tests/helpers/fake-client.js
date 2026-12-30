@@ -14,7 +14,7 @@ export class FakeClient {
         this.listeners = new Map();
 
         this.sendError = null;
-        this.sendResult = { hash: "u".repeat(64), delivered: ["http://a.test"], failed: [] };
+        this.sendResult = { hash: "u".repeat(64), delivered: ["http://a.test"], failed: [], pending: [] };
     }
 
     record(name, ...args) {

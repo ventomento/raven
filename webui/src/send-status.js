@@ -40,9 +40,12 @@ export function describeSendFailure(error, now = Date.now()) {
 }
 
 // The text for a send() that at least one relay accepted.
-export function describeSendResult({ delivered, failed }, now = Date.now()) {
+export function describeSendResult({ delivered, failed, pending }, now = Date.now()) {
 
-  const sent = `Sent to ${delivered.length} of ${delivered.length + failed.length} relays.`;
+  const total = delivered.length + failed.length + pending.length;
+  const waiting = pending.length ? `, still sending to ${pending.length}` : "";
+
+  const sent = `Sent to ${delivered.length} of ${total} relays${waiting}.`;
 
   const throttled = failed
     .filter(isThrottle)
